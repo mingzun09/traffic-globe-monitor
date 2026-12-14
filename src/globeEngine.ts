@@ -244,10 +244,10 @@ export class GlobeEngine {
   }
 
   private setupStars(): void {
-    const starCount = 1800;
+    const starCount = 1200;
     const positions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
-      const r = 12 + Math.random() * 26;
+      const r = 13 + Math.random() * 26;
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
       positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
@@ -257,10 +257,10 @@ export class GlobeEngine {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
-      color: 0x93c5fd,
-      size: 0.055,
+      color: 0xb8c7dc,
+      size: 0.042,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.34,
       depthWrite: false,
     });
     this.scene.add(new THREE.Points(geo, mat));
@@ -272,14 +272,14 @@ export class GlobeEngine {
     const earthMat = new THREE.MeshPhongMaterial({
       map: colorMap,
       specularMap,
-      specular: new THREE.Color(0x1e4a73),
-      shininess: 18,
+      specular: new THREE.Color(0x163554),
+      shininess: 14,
     });
     const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     this.scene.add(earthMesh);
 
-    // Fresnel 大气蓝光外辉光
-    const atmosGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.075, 64, 48);
+    // 克制柔和的大气层边缘散射光晕
+    const atmosGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.068, 64, 48);
     const atmosMat = new THREE.ShaderMaterial({
       vertexShader: `
         varying vec3 vNormal;
@@ -291,8 +291,8 @@ export class GlobeEngine {
       fragmentShader: `
         varying vec3 vNormal;
         void main() {
-          float intensity = pow(0.66 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 3.2);
-          gl_FragColor = vec4(0.18, 0.68, 1.0, 0.72) * intensity;
+          float intensity = pow(0.64 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 3.5);
+          gl_FragColor = vec4(0.22, 0.54, 0.92, 0.48) * intensity;
         }
       `,
       blending: THREE.AdditiveBlending,
@@ -320,23 +320,23 @@ export class GlobeEngine {
     const normal = this.serverPos.clone().normalize();
     const orient = createOrientQuaternion(this.serverPos);
 
-    // 服务器核心光点
+    // 服务器精密核心光点
     const coreMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.015, 16, 16),
-      new THREE.MeshBasicMaterial({ color: 0x38f8ff }),
+      new THREE.SphereGeometry(0.012, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xe2f1ff }),
     );
     coreMesh.position.copy(this.serverPos).addScaledVector(normal, 0.004);
     this.serverGroup.add(coreMesh);
     this.serverCoreMesh = coreMesh;
 
-    // 垂直信标光柱（平移原点至底部，缩放时底部始终紧贴地表）
-    const beamHeight = 0.135;
-    const beamGeo = new THREE.CylinderGeometry(0.002, 0.0058, beamHeight, 12);
+    // 纤细克制的垂直定位信标
+    const beamHeight = 0.095;
+    const beamGeo = new THREE.CylinderGeometry(0.0014, 0.0038, beamHeight, 12);
     beamGeo.translate(0, beamHeight * 0.5, 0);
     const beamMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+      color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.58,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -346,17 +346,17 @@ export class GlobeEngine {
     this.serverGroup.add(beam);
     this.serverBeamMesh = beam;
 
-    // 双层呼吸扩散光环
+    // 柔和双层呼吸波纹环
     for (let i = 0; i < 2; i++) {
       const ringMat = new THREE.MeshBasicMaterial({
-        color: 0x38f8ff,
+        color: 0x7dd3fc,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.8,
+        opacity: 0.62,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.025, 32), ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.0205, 32), ringMat);
       ring.position.copy(this.serverPos).addScaledVector(normal, 0.005);
       ring.quaternion.copy(orient);
       this.serverGroup.add(ring);

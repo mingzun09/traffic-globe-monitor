@@ -1,0 +1,69 @@
+name: Release Cross-Platform Agent Binaries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agent-go/**'
+      - '.github/workflows/release-agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Cross-compile static binaries (Linux / macOS / Windows)
+        working-directory: agent-go
+        run: |
+          mkdir -p ../release-dist
+          targets=(
+            "linux amd64 tgm-agent-linux-amd64"
+            "linux arm64 tgm-agent-linux-arm64"
+            "darwin amd64 tgm-agent-darwin-amd64"
+            "darwin arm64 tgm-agent-darwin-arm64"
+            "windows amd64 tgm-agent-windows-amd64.exe"
+            "windows arm64 tgm-agent-windows-arm64.exe"
+          )
+          for entry in "${targets[@]}"; do
+            read -r goos goarch out <<< "$entry"
+            echo "Building $out ($goos/$goarch)..."
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="-s -w" -o "../release-dist/$out" .
+          done
+          cd ../release-dist
+          sha256sum tgm-agent-* > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
+
+      - name: Smoke-test Linux amd64 binary
+        run: |
+          chmod +x release-dist/tgm-agent-linux-amd64
+          ./release-dist/tgm-agent-linux-amd64 version
+          MONITOR_TOKEN="test_smoke_token_1234567890" ./release-dist/tgm-agent-linux-amd64 key --endpoint wss://example.com/traffic-monitor/ws --raw
+
+      - name: Publish to GitHub Release (v2.0.0 / latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v2.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --clobber
+            gh release edit "$TAG" --latest
+          else
+            gh release create "$TAG" release-dist/* \
+              --title "Traffic Globe Monitor Agent $TAG (Static Zero-Dependency Binaries)" \
+              --notes "Ultra-lightweight (~8 MB RSS) static Go collector binaries for Linux (amd64/arm64), macOS (amd64/arm64), and Windows (amd64/arm64), with SHA-256 checksums, WSS first-frame auth, One-Key Quick Connect (tgm1_), and Cloudflare auto-setup." \
+              --latest
+          fi

@@ -1,25 +1,31 @@
 import './styles.css';
-import { TrafficFeedController } from './dataFeed';
+import { TrafficFeedController, type FeedStatusKind } from './dataFeed';
 import { GlobeEngine, type HoverInfo } from './globeEngine';
+import { applyStaticDomI18n, getLocale, localizeCity, onLocaleChange, setLocale, t, type LocaleCode } from './i18n';
 import { ThreatDetector } from './threatDetector';
 import {
   classifyTrafficTier,
   computeOneMinuteFade,
+  decodeConnectionKey,
   DEFAULT_SERVER,
+  encodeConnectionKey,
   formatBytes,
   formatDateTime,
   formatHudClock,
   formatRateBps,
   formatTimeOnly,
+  getTierLabel,
+  getTierRange,
   TRAFFIC_TIERS,
   type Aggregate24hArc,
   type FeedConfig,
   type ServerMetrics,
   type ServerNode,
   type TrafficEvent,
+  type TrafficTierKey,
 } from './types';
 
-// 在尚未原生支持 <input type="checkbox" switch> 的浏览器中启用零外部请求的胶囊开关降级
+// 尚未原生支持 <input type="checkbox" switch> 的浏览器启用零外部请求胶囊开关降级
 if (!('switch' in HTMLInputElement.prototype)) {
   document.querySelectorAll<HTMLInputElement>('input[type="checkbox"][switch]').forEach((el) => {
     el.setAttribute('role', 'switch');
@@ -38,18 +44,23 @@ function loadServerConfig(): ServerNode {
       if (parsed.ip && typeof parsed.lat === 'number' && typeof parsed.lon === 'number') {
         return {
           ip: parsed.ip,
-          label: parsed.label || '服务器',
-          city: parsed.city || '源站节点',
+          label: parsed.label || t('serverDefaultLabel'),
+          city: parsed.city || t('serverDefaultCity'),
           country: parsed.country || 'HK',
           lat: parsed.lat,
           lon: parsed.lon,
+          cfEdgeEnabled: parsed.cfEdgeEnabled,
         };
       }
     }
   } catch {
-    // 忽略损坏缓存
+    // ignore
   }
-  return { ...DEFAULT_SERVER };
+  return {
+    ...DEFAULT_SERVER,
+    label: t('serverDefaultLabel'),
+    city: t('serverDefaultCity'),
+  };
 }
 
 function loadFeedConfig(): FeedConfig {
@@ -67,7 +78,7 @@ function loadFeedConfig(): FeedConfig {
       }
     }
   } catch {
-    // 忽略损坏缓存
+    // ignore
   }
   return {
     mode: 'sim',
@@ -95,6 +106,8 @@ function formatCoord(lat: number, lon: number): string {
 }
 
 function main(): void {
+  applyStaticDomI18n();
+
   const appEl = document.getElementById('app') as HTMLDivElement;
   const globeStage = document.getElementById('globe-stage') as HTMLDivElement;
   const serverLabelEl = document.getElementById('server-label') as HTMLDivElement;
@@ -103,14 +116,17 @@ function main(): void {
   const serverCoordsFooter = document.getElementById('server-coords-footer') as HTMLSpanElement;
   const hoverTooltip = document.getElementById('hover-tooltip') as HTMLDivElement;
 
+  const brandBadge = document.getElementById('brand-badge') as HTMLDivElement;
   const feedStatusText = document.getElementById('feed-status-text') as HTMLParagraphElement;
   const feedStatusPill = document.getElementById('feed-status-pill') as HTMLSpanElement;
   const hudClockDate = document.getElementById('hud-clock-date') as HTMLSpanElement;
   const hudClockTime = document.getElementById('hud-clock-time') as HTMLTimeElement;
   const kpiLiveArcs = document.getElementById('kpi-live-arcs') as HTMLElement;
   const kpiThroughput = document.getElementById('kpi-throughput') as HTMLElement;
+  const kpiThreatCell = document.getElementById('kpi-threat-cell') as HTMLDivElement;
   const kpiThreats1m = document.getElementById('kpi-threats-1m') as HTMLElement;
   const kpi24hNodes = document.getElementById('kpi-24h-nodes') as HTMLElement;
+  const langSelect = document.getElementById('lang-select') as HTMLSelectElement;
 
   const toggle24h = document.getElementById('toggle-24h') as HTMLInputElement;
   const toggleRotate = document.getElementById('toggle-rotate') as HTMLInputElement;
@@ -153,6 +169,11 @@ function main(): void {
   const btnCancelConfig = document.getElementById('btn-cancel-config') as HTMLButtonElement;
   const btnResetDefault = document.getElementById('btn-reset-default') as HTMLButtonElement;
 
+  const quickKeyInput = document.getElementById('quick-key-input') as HTMLInputElement;
+  const btnQuickConnect = document.getElementById('btn-quick-connect') as HTMLButtonElement;
+  const btnCopyKey = document.getElementById('btn-copy-key') as HTMLButtonElement;
+  const quickKeyFeedback = document.getElementById('quick-key-feedback') as HTMLParagraphElement;
+
   const cfgServerLabel = document.getElementById('cfg-server-label') as HTMLInputElement;
   const cfgServerIp = document.getElementById('cfg-server-ip') as HTMLInputElement;
   const cfgServerCity = document.getElementById('cfg-server-city') as HTMLInputElement;
@@ -162,10 +183,14 @@ function main(): void {
   const cfgFeedEndpoint = document.getElementById('cfg-feed-endpoint') as HTMLInputElement;
   const cfgFeedToken = document.getElementById('cfg-feed-token') as HTMLInputElement;
 
+  langSelect.value = getLocale();
+
   let serverNode = loadServerConfig();
   let feedConfig = loadFeedConfig();
   let feedFilter: 'all' | 'threat' | 'large' = 'all';
   let feedPaused = false;
+  let currentStatusKind: FeedStatusKind = 'sim';
+  let lastMetricsSnapshot: ServerMetrics | null = null;
 
   interface IpBurstRecord {
     ip: string;
@@ -185,33 +210,69 @@ function main(): void {
   let lastClockSec = -1;
   let dirty24hRender = false;
 
-  function syncHudClock(nowMs: number): void {
+  function renderTierLegend(): void {
+    tierLegendList.replaceChildren();
+    for (const key of Object.keys(TRAFFIC_TIERS) as TrafficTierKey[]) {
+      const tier = TRAFFIC_TIERS[key];
+      const li = el('li', 'tier-legend__item');
+      const left = el('span', 'tier-legend__left');
+      const swatch = el('span', 'tier-legend__swatch');
+      swatch.style.backgroundColor = tier.hex;
+      left.append(swatch, el('span', undefined, getTierLabel(key)));
+      li.append(left, el('span', 'tier-legend__range', getTierRange(key)));
+      tierLegendList.append(li);
+    }
+  }
+  renderTierLegend();
+
+  function syncHudClock(nowMs: number, force = false): void {
     const sec = Math.floor(nowMs / 1000);
-    if (sec === lastClockSec) return;
+    if (!force && sec === lastClockSec) return;
     lastClockSec = sec;
     const { dateText, timeText, iso } = formatHudClock(nowMs);
     hudClockDate.textContent = dateText;
     hudClockTime.textContent = timeText;
     hudClockTime.dateTime = iso;
   }
-  syncHudClock(Date.now());
-
-  // 渲染流量大小着色图例
-  for (const tier of Object.values(TRAFFIC_TIERS)) {
-    const li = el('li', 'tier-legend__item');
-    const left = el('span', 'tier-legend__left');
-    const swatch = el('span', 'tier-legend__swatch');
-    swatch.style.backgroundColor = tier.hex;
-    swatch.style.color = tier.hex;
-    left.append(swatch, el('span', undefined, tier.label));
-    li.append(left, el('span', 'tier-legend__range', tier.rangeText));
-    tierLegendList.append(li);
-  }
+  syncHudClock(Date.now(), true);
 
   function syncServerLabels(): void {
-    serverLabelName.textContent = serverNode.label || '服务器';
+    const dispLabel =
+      serverNode.ip === DEFAULT_SERVER.ip && (serverNode.label === 'Origin' || serverNode.label === '服务器' || serverNode.label === '伺服器' || serverNode.label === 'サーバー')
+        ? t('serverDefaultLabel')
+        : serverNode.label || t('serverDefaultLabel');
+    const dispCity = localizeCity(serverNode.city || 'Hong Kong');
+    serverLabelName.textContent = dispLabel;
     serverLabelIp.textContent = serverNode.ip;
-    serverCoordsFooter.textContent = `${serverNode.label || '服务器'}：${serverNode.ip} · ${serverNode.city} (${formatCoord(serverNode.lat, serverNode.lon)})`;
+    serverCoordsFooter.textContent = t('footerServerPrefix', {
+      label: dispLabel,
+      ip: serverNode.ip,
+      city: dispCity,
+      coord: formatCoord(serverNode.lat, serverNode.lon),
+    });
+  }
+
+  function syncStatusPill(): void {
+    feedStatusPill.className = 'status-pill';
+    brandBadge.className = 'brand-badge';
+    if (currentStatusKind === 'sim') {
+      feedStatusPill.classList.add('status-pill--sim');
+      feedStatusPill.textContent = t('pillSim');
+    } else if (currentStatusKind === 'connected') {
+      feedStatusPill.classList.add('status-pill--connected');
+      brandBadge.classList.add('is-live');
+      const base = feedConfig.mode === 'ws' ? t('pillWs') : t('pillSse');
+      feedStatusPill.textContent = serverNode.cfEdgeEnabled ? `${base}${t('pillCfSuffix')}` : base;
+    } else if (currentStatusKind === 'connecting' || currentStatusKind === 'reconnecting') {
+      feedStatusPill.classList.add('status-pill--warn');
+      brandBadge.classList.add('is-warn');
+      feedStatusPill.textContent = t('pillConnecting');
+    } else {
+      feedStatusPill.classList.add('status-pill--error');
+      brandBadge.classList.add('is-err');
+      feedStatusPill.textContent = t('pillError');
+    }
+    simIntensityWrap.style.display = feedConfig.mode === 'sim' ? 'flex' : 'none';
   }
 
   function renderHoverTooltip(info: HoverInfo | null): void {
@@ -224,15 +285,18 @@ function main(): void {
 
     if (info.kind === 'server' && info.server) {
       const title = el('div', 'hover-tooltip__title');
-      title.append(el('span', undefined, `🛰️ ${info.server.label}`), el('span', 'hover-tooltip__mono', info.server.ip));
+      title.append(
+        el('span', undefined, info.server.label || t('serverDefaultLabel')),
+        el('span', 'hover-tooltip__mono', info.server.ip),
+      );
       const meta = el('div', 'hover-tooltip__meta');
       meta.append(
-        el('span', undefined, '位置'),
-        el('strong', undefined, `${info.server.city} (${info.server.country})`),
-        el('span', undefined, '坐标'),
+        el('span', undefined, t('tipLocation')),
+        el('strong', undefined, `${localizeCity(info.server.city)} (${info.server.country})`),
+        el('span', undefined, t('tipCoords')),
         el('strong', undefined, formatCoord(info.server.lat, info.server.lon)),
-        el('span', undefined, '角色'),
-        el('strong', undefined, '入站流量汇集源站'),
+        el('span', undefined, t('tipRole')),
+        el('strong', undefined, t('tipRoleValue')),
       );
       hoverTooltip.append(title, meta);
     } else if (info.kind === 'live' && info.event) {
@@ -240,44 +304,44 @@ function main(): void {
       const tier = classifyTrafficTier(ev.bytes, ev.threatLevel);
       const title = el('div', 'hover-tooltip__title');
       title.append(
-        el('span', undefined, `${ev.city} (${ev.country})`),
+        el('span', undefined, `${localizeCity(ev.city)} (${ev.country})`),
         el('span', 'hover-tooltip__mono', ev.ip),
       );
       const meta = el('div', 'hover-tooltip__meta');
       const remain = Math.max(0, 60 - (info.ageSec ?? 0));
-      const srcLabel = ev.source === 'cloudflare_edge' ? 'Cloudflare 边缘拦截' : '源站 Nginx 实流';
+      const srcLabel = ev.source === 'cloudflare_edge' ? t('tipSrcCf') : t('tipSrcOrigin');
       meta.append(
-        el('span', undefined, '时间'),
+        el('span', undefined, t('tipTime')),
         el('strong', undefined, formatDateTime(ev.ts)),
-        el('span', undefined, '来源'),
+        el('span', undefined, t('tipSource')),
         el('strong', undefined, srcLabel),
-        el('span', undefined, '请求'),
+        el('span', undefined, t('tipRequest')),
         el('strong', undefined, `${ev.method} ${ev.path}`),
-        el('span', undefined, '流量 / 状态'),
-        el('strong', undefined, `${formatBytes(ev.bytes)} · HTTP ${ev.status} (${tier.label})`),
-        el('span', undefined, '渐隐阶段'),
-        el('strong', undefined, `${info.stageLabel ?? ''} · 剩余 ${remain.toFixed(0)}s`),
+        el('span', undefined, t('tipTrafficStatus')),
+        el('strong', undefined, `${formatBytes(ev.bytes)} · HTTP ${ev.status} (${getTierLabel(tier.key)})`),
+        el('span', undefined, t('tipFadeStage')),
+        el('strong', undefined, `${info.stageLabel ?? ''} · ${t('tipRemainSec', { s: remain.toFixed(0) })}`),
       );
       hoverTooltip.append(title, meta);
       if (ev.threatReason) {
-        hoverTooltip.append(el('div', 'hover-tooltip__threat', `⚠ ${ev.threatReason}`));
+        hoverTooltip.append(el('div', 'hover-tooltip__threat', ev.threatReason));
       }
     } else if (info.kind === 'history24h' && info.historyArc) {
       const arc = info.historyArc;
       const title = el('div', 'hover-tooltip__title');
       title.append(
-        el('span', undefined, `24h 聚合 · ${arc.city} (${arc.country})`),
+        el('span', undefined, `${t('tip24hPrefix')} · ${localizeCity(arc.city)} (${arc.country})`),
         el('span', 'hover-tooltip__mono', arc.ip),
       );
       const meta = el('div', 'hover-tooltip__meta');
       meta.append(
-        el('span', undefined, '最近活跃'),
+        el('span', undefined, t('tipLastActive')),
         el('strong', undefined, formatDateTime(arc.lastSeenTs)),
-        el('span', undefined, '累计流量'),
+        el('span', undefined, t('tipTotalTraffic')),
         el('strong', undefined, formatBytes(arc.totalBytes)),
-        el('span', undefined, '请求 / 威胁'),
-        el('strong', undefined, `${arc.requestCount.toLocaleString()} 次 · 威胁 ${arc.threatCount} 次`),
-        el('span', undefined, '高频路径'),
+        el('span', undefined, t('tipReqThreats')),
+        el('strong', undefined, t('tipReqThreatsVal', { req: arc.requestCount.toLocaleString(), th: arc.threatCount })),
+        el('span', undefined, t('tipTopPath')),
         el('strong', undefined, arc.topPath),
       );
       hoverTooltip.append(title, meta);
@@ -370,9 +434,12 @@ function main(): void {
 
     const top = el('div', 'feed-item__top');
     const left = el('div', 'feed-item__head');
-    left.append(el('span', 'feed-item__ip', ev.ip), el('span', 'feed-item__city', `${ev.city}·${ev.country}`));
+    left.append(
+      el('span', 'feed-item__ip', ev.ip),
+      el('span', 'feed-item__city', `${localizeCity(ev.city)}·${ev.country}`),
+    );
     if (ev.source === 'cloudflare_edge') {
-      left.append(el('span', 'feed-item__cf-badge', 'CF 边缘'));
+      left.append(el('span', 'feed-item__cf-badge', t('badgeCfEdge')));
     }
     const ttlBadge = el('span', 'feed-item__ttl');
     updateTtlBadge(ttlBadge, ev.ts, Boolean(ev.persistent), nowMs);
@@ -385,17 +452,18 @@ function main(): void {
     );
 
     const metaRow = el('div', 'feed-item__meta');
-    const timeEl = el('time', 'feed-item__time', formatDateTime(ev.ts));
+    const formattedTs = formatDateTime(ev.ts);
+    const timeEl = el('time', 'feed-item__time', formattedTs);
     const evDate = new Date(ev.ts);
     if (!Number.isNaN(evDate.getTime())) {
       timeEl.dateTime = evDate.toISOString();
     }
-    timeEl.title = `发生时间: ${formatDateTime(ev.ts)}`;
-    metaRow.append(timeEl, el('span', 'feed-item__tier', tier.label));
+    timeEl.title = t('eventTimeTitle', { t: formattedTs });
+    metaRow.append(timeEl, el('span', 'feed-item__tier', getTierLabel(tier.key)));
 
     li.append(top, mid, metaRow);
     if (ev.threatReason) {
-      li.append(el('div', 'feed-item__reason', `⚠ ${ev.threatReason}`));
+      li.append(el('div', 'feed-item__reason', ev.threatReason));
     }
 
     li.addEventListener('click', () => {
@@ -406,13 +474,13 @@ function main(): void {
 
   function updateTtlBadge(badge: HTMLElement, ts: number, persistent: boolean, nowMs: number): void {
     if (persistent) {
-      badge.textContent = '持续连接';
+      badge.textContent = t('ttlPersistent');
       badge.classList.remove('is-expired');
       return;
     }
     const ageSec = Math.max(0, (nowMs - ts) / 1000);
     if (ageSec >= 60) {
-      badge.textContent = '已淡出';
+      badge.textContent = t('ttlFaded');
       badge.classList.add('is-expired');
       return;
     }
@@ -487,7 +555,6 @@ function main(): void {
         pathCounts.set(e.path, (pathCounts.get(e.path) ?? 0) + 1);
       }
 
-      // 筛出连续高频发包（≥4 包/60s）或单 IP 大流量（≥2 MB/60s）
       if (reqCount < 4 && totalBytes < 2 * 1024 * 1024) continue;
 
       let topPath = rec.entries[rec.entries.length - 1].path;
@@ -507,32 +574,32 @@ function main(): void {
 
     candidates.sort((a, b) => b.score - a.score);
     const top = candidates.slice(0, 12);
-    burstCountTag.textContent = `${candidates.length} 个源 IP · 60s`;
+    burstCountTag.textContent = t('burstTagCount', { n: candidates.length });
 
     if (top.length === 0) {
-      burstList.replaceChildren(el('li', 'burst-empty', '近 60 秒暂无高频连续发包或大流量源 IP'));
+      burstList.replaceChildren(el('li', 'burst-empty', t('burstEmpty')));
       return;
     }
 
     const maxScore = Math.max(1, top[0].score);
     const frag = document.createDocumentFragment();
     for (const item of top) {
-      let tagText = '持续发包';
+      let tagText = t('burstSteady');
       let tagClass = 'burst-item__tag burst-item__tag--steady';
       let color = '#38bdf8';
 
       if (item.rate429 >= 6) {
-        tagText = `429 连发 (${item.rate429})`;
+        tagText = t('burstFlood', { n: item.rate429 });
         tagClass = 'burst-item__tag burst-item__tag--flood';
         color = '#f43f5e';
       } else if (item.totalBytes >= 5 * 1024 * 1024) {
-        tagText = '超大流量';
+        tagText = t('burstHeavy');
         tagClass = 'burst-item__tag burst-item__tag--heavy';
-        color = '#fb923c';
+        color = '#f97316';
       } else if (item.reqCount >= 10) {
-        tagText = '高频连发';
+        tagText = t('burstRapid');
         tagClass = 'burst-item__tag';
-        color = '#fbbf24';
+        color = '#f59e0b';
       }
 
       const li = el('li', 'burst-item');
@@ -542,26 +609,33 @@ function main(): void {
       const idWrap = el('div', 'burst-item__id');
       idWrap.append(
         el('span', 'burst-item__ip', item.rec.ip),
-        el('span', 'burst-item__loc', `${item.rec.city}·${item.rec.country}`),
+        el('span', 'burst-item__loc', `${localizeCity(item.rec.city)}·${item.rec.country}`),
       );
       row1.append(idWrap, el('span', tagClass, tagText));
 
       const row2 = el('div', 'burst-item__row2');
       row2.append(
         el('span', 'burst-item__path', item.topPath),
-        el('span', 'burst-item__stats', `${item.reqCount}包/${item.spanSec}s · ${formatBytes(item.totalBytes)}`),
+        el(
+          'span',
+          'burst-item__stats',
+          t('burstPktStat', { req: item.reqCount, sec: item.spanSec, bytes: formatBytes(item.totalBytes) }),
+        ),
       );
 
       const row3 = el('div', 'burst-item__row3');
-      const burstTimeEl = el('time', 'burst-item__time', `最近 ${formatDateTime(item.lastTs)}`);
+      const burstTimeEl = el('time', 'burst-item__time', `${t('burstLatestPrefix')} ${formatDateTime(item.lastTs)}`);
       const lastDate = new Date(item.lastTs);
       if (!Number.isNaN(lastDate.getTime())) {
         burstTimeEl.dateTime = lastDate.toISOString();
       }
-      burstTimeEl.title = `发包窗口: ${formatDateTime(item.firstTs)} ~ ${formatDateTime(item.lastTs)}`;
+      burstTimeEl.title = t('burstWindowTitle', {
+        start: formatDateTime(item.firstTs),
+        end: formatDateTime(item.lastTs),
+      });
       row3.append(burstTimeEl);
       if (item.firstTs !== item.lastTs) {
-        row3.append(el('span', 'burst-item__window', `起 ${formatTimeOnly(item.firstTs)}`));
+        row3.append(el('span', 'burst-item__window', `${t('burstStartPrefix')} ${formatTimeOnly(item.firstTs)}`));
       }
 
       const bar = el('div', 'burst-item__bar');
@@ -603,33 +677,36 @@ function main(): void {
     kpi24hNodes.textContent = String(list.length);
     const total24hBytes = list.reduce((acc, item) => acc + item.totalBytes, 0);
     history24hMeta.textContent = toggle24h.checked
-      ? `已叠加 ${list.length} 个源点 · 24h 累计 ${formatBytes(total24hBytes)}`
-      : `独立开关 · 已缓存 ${list.length} 个 24h 聚合源点`;
+      ? t('toggle24hOnMeta', { n: list.length, bytes: formatBytes(total24hBytes) })
+      : t('toggle24hOffMeta', { n: list.length });
     dirty24hRender = false;
   }
 
-  function updateServerMetricsUI(m: ServerMetrics): void {
+  function updateServerMetricsUI(m: ServerMetrics, pushHistory = true): void {
+    lastMetricsSnapshot = m;
     metricLoadTag.textContent = `Load ${m.load1m.toFixed(2)} · ${m.cpuCores}C`;
     metricCpuText.textContent = `${m.cpuPct.toFixed(1)}%`;
     metricCpuBar.style.width = `${Math.min(100, Math.max(0, m.cpuPct))}%`;
     metricCpuBar.className = 'meter-fill';
     if (m.cpuPct >= 85) metricCpuBar.classList.add('is-danger');
-    else if (m.cpuPct >= 65) metricCpuBar.classList.add('is-warn');
+    else if (m.cpuPct >= 68) metricCpuBar.classList.add('is-warn');
 
     const swapHint = m.swapUsedMB > 0 ? ` · Swp ${m.swapUsedMB}M` : '';
     metricMemText.textContent = `${m.memPct.toFixed(1)}% (${m.memUsedMB}/${m.memTotalMB}M${swapHint})`;
     metricMemBar.style.width = `${Math.min(100, Math.max(0, m.memPct))}%`;
     metricMemBar.className = 'meter-fill';
     if (m.memPct >= 85) metricMemBar.classList.add('is-danger');
-    else if (m.memPct >= 70) metricMemBar.classList.add('is-warn');
+    else if (m.memPct >= 72) metricMemBar.classList.add('is-warn');
 
-    metricDiskR.textContent = `读 ${formatRateBps(m.diskReadBps)}`;
-    metricDiskW.textContent = `写 ${formatRateBps(m.diskWriteBps)}`;
+    metricDiskR.textContent = `${t('lblRead')} ${formatRateBps(m.diskReadBps)}`;
+    metricDiskW.textContent = `${t('lblWrite')} ${formatRateBps(m.diskWriteBps)}`;
     metricNetRx.textContent = `↓ ${m.netRxMbps.toFixed(2)} Mbps`;
     metricNetTx.textContent = `↑ ${m.netTxMbps.toFixed(2)} Mbps`;
 
-    metricsHistory.push({ rx: m.netRxMbps, tx: m.netTxMbps, cpu: m.cpuPct });
-    if (metricsHistory.length > 30) metricsHistory.shift();
+    if (pushHistory) {
+      metricsHistory.push({ rx: m.netRxMbps, tx: m.netTxMbps, cpu: m.cpuPct });
+      if (metricsHistory.length > 30) metricsHistory.shift();
+    }
   }
 
   const feedController = new TrafficFeedController(feedConfig, {
@@ -643,42 +720,30 @@ function main(): void {
     },
     onServerInfo: (srv) => {
       serverNode = srv;
+      try {
+        localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
+      } catch {
+        // ignore
+      }
       syncServerLabels();
       globe.updateServerNode(srv);
       apply24hArcsToGlobe();
-      if (feedConfig.mode !== 'sim' && feedStatusPill.classList.contains('status-pill--connected')) {
-        const base = feedConfig.mode === 'ws' ? 'WS 实流' : 'SSE 实流';
-        feedStatusPill.textContent = srv.cfEdgeEnabled ? `${base} + CF边缘` : base;
-      }
+      syncStatusPill();
     },
-    onServerMetrics: updateServerMetricsUI,
+    onServerMetrics: (m) => updateServerMetricsUI(m, true),
     onStatusChange: (status, message) => {
+      currentStatusKind = status;
       feedStatusText.textContent = message;
-      feedStatusPill.className = 'status-pill';
-      if (status === 'sim') {
-        feedStatusPill.classList.add('status-pill--sim');
-        feedStatusPill.textContent = 'SIM 仿真';
-      } else if (status === 'connected') {
-        feedStatusPill.classList.add('status-pill--connected');
-        feedStatusPill.textContent = feedConfig.mode === 'ws' ? 'WS 实时' : 'SSE 实时';
-      } else if (status === 'connecting' || status === 'reconnecting') {
-        feedStatusPill.classList.add('status-pill--warn');
-        feedStatusPill.textContent = '连接中';
-      } else {
-        feedStatusPill.classList.add('status-pill--error');
-        feedStatusPill.textContent = '连接异常';
-      }
-      simIntensityWrap.style.display = feedConfig.mode === 'sim' ? 'flex' : 'none';
+      syncStatusPill();
     },
   });
 
-  // 绘制近 60 秒实时网卡上下行带宽与 CPU 综合趋势图
   function drawSparkline(): void {
     const ctx = sparklineCanvas.getContext('2d');
     if (!ctx) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssW = sparklineCanvas.clientWidth || 268;
-    const cssH = sparklineCanvas.clientHeight || 62;
+    const cssW = sparklineCanvas.clientWidth || 276;
+    const cssH = sparklineCanvas.clientHeight || 58;
     if (sparklineCanvas.width !== Math.round(cssW * dpr) || sparklineCanvas.height !== Math.round(cssH * dpr)) {
       sparklineCanvas.width = Math.round(cssW * dpr);
       sparklineCanvas.height = Math.round(cssH * dpr);
@@ -686,8 +751,7 @@ function main(): void {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    // 轻量背景网格
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.1)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
     ctx.lineWidth = 1;
     for (let i = 1; i <= 2; i++) {
       const y = (cssH / 3) * i;
@@ -697,24 +761,23 @@ function main(): void {
       ctx.stroke();
     }
 
-    const padTop = 7;
+    const padTop = 6;
     const padBottom = 5;
     const plotH = cssH - padTop - padBottom;
 
-    // 优先使用源站 2s 真实网卡上下行 + CPU 遥测序列；尚未收到时退回请求统计
     const useTelemetry = metricsHistory.length >= 2;
     const rxSeries = useTelemetry ? metricsHistory.map((p) => p.rx) : bytesBuckets.map((b) => (b * 8) / 1_000_000);
     const txSeries = useTelemetry ? metricsHistory.map((p) => p.tx) : [];
     const cpuSeries = useTelemetry ? metricsHistory.map((p) => p.cpu) : [];
 
-    const maxBw = Math.max(0.5, ...rxSeries, ...(txSeries.length ? txSeries : [0]));
-    sparklinePeakEl.textContent = `峰值 ${Math.max(...rxSeries, ...(txSeries.length ? txSeries : [0])).toFixed(1)} Mbps`;
+    const peakVal = Math.max(0, ...rxSeries, ...(txSeries.length ? txSeries : [0]));
+    const maxBw = Math.max(0.5, peakVal);
+    sparklinePeakEl.textContent = t('lblPeak', { v: peakVal.toFixed(1) });
     const stepX = rxSeries.length > 1 ? cssW / (rxSeries.length - 1) : cssW;
 
-    // 1. 入站带宽面积 + 青色折线
     const grad = ctx.createLinearGradient(0, padTop, 0, cssH);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.36)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+    grad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
+    grad.addColorStop(1, 'rgba(56, 189, 248, 0.01)');
     ctx.beginPath();
     rxSeries.forEach((v, i) => {
       const x = i * stepX;
@@ -736,10 +799,9 @@ function main(): void {
       else ctx.lineTo(x, y);
     });
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // 2. 出站带宽翠绿折线
     if (txSeries.length >= 2) {
       ctx.beginPath();
       txSeries.forEach((v, i) => {
@@ -749,11 +811,10 @@ function main(): void {
         else ctx.lineTo(x, y);
       });
       ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
     }
 
-    // 3. CPU 占用率（0–100% 映射）琥珀折线
     if (cpuSeries.length >= 2) {
       ctx.beginPath();
       cpuSeries.forEach((v, i) => {
@@ -762,23 +823,20 @@ function main(): void {
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.8)';
+      ctx.lineWidth = 1.15;
       ctx.setLineDash([3, 2]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
   }
 
-  // 每 500ms 刷新实时时钟、KPI、威胁面板与列表每条记录的 1 分钟渐隐倒计时
-  const uiTimer = window.setInterval(() => {
-    const nowMs = Date.now();
+  function refreshPeriodicUI(nowMs: number): void {
     syncHudClock(nowMs);
     advanceByteBuckets(Math.floor(nowMs / 1000));
 
     kpiLiveArcs.textContent = String(globe.getLiveArcCount());
 
-    // 近 5 秒滑动平均速率（Mbps）
     let recent5sBytes = 0;
     for (let i = 55; i < 60; i++) recent5sBytes += bytesBuckets[i];
     const mbps = (recent5sBytes * 8) / 5 / 1_000_000;
@@ -786,27 +844,27 @@ function main(): void {
 
     const stats = detector.getStats(nowMs);
     kpiThreats1m.textContent = String(stats.totalThreats1m);
+    kpiThreatCell.classList.toggle('is-alert', stats.totalThreats1m > 0);
     cntScanner.textContent = String(stats.scannerCount);
     cntRateFlood.textContent = String(stats.rateFloodCount);
     cntAiBot.textContent = String(stats.aiBotCount);
     cntWafBlock.textContent = String(stats.wafBlockCount);
-    threatBlockedIps.textContent = `${stats.blockedIps.size} 个异常 IP`;
+    threatBlockedIps.textContent = t('abnormalIps', { n: stats.blockedIps.size });
 
     threatBanner.className = 'threat-banner';
     if (stats.globalLevel === 'CRITICAL') {
       threatBanner.classList.add('threat-banner--critical');
-      threatGlobalLevel.textContent = 'CRITICAL · 高危攻击';
+      threatGlobalLevel.textContent = t('levelCritical');
     } else if (stats.globalLevel === 'HIGH') {
       threatBanner.classList.add('threat-banner--high');
-      threatGlobalLevel.textContent = 'HIGH · 威胁升高';
+      threatGlobalLevel.textContent = t('levelHigh');
     } else if (stats.globalLevel === 'ELEVATED') {
       threatBanner.classList.add('threat-banner--elevated');
-      threatGlobalLevel.textContent = 'ELEVATED · 轻度告警';
+      threatGlobalLevel.textContent = t('levelElevated');
     } else {
-      threatGlobalLevel.textContent = 'NORMAL · 正常';
+      threatGlobalLevel.textContent = t('levelNormal');
     }
 
-    // 刷新右侧列表每条记录的剩余秒数与透明度百分比
     for (const child of feedList.children) {
       const li = child as HTMLLIElement;
       const badge = li.querySelector('.feed-item__ttl') as HTMLElement | null;
@@ -822,20 +880,37 @@ function main(): void {
 
     renderBurstList(nowMs);
     drawSparkline();
-  }, 500);
+  }
 
-  // 独立 24 小时弧线开关
+  const uiTimer = window.setInterval(() => refreshPeriodicUI(Date.now()), 500);
+
+  // 语言切换实时重绘全部文本与动态数据列表
+  langSelect.addEventListener('change', () => {
+    setLocale(langSelect.value as LocaleCode);
+  });
+
+  onLocaleChange(() => {
+    renderTierLegend();
+    syncHudClock(Date.now(), true);
+    syncServerLabels();
+    syncStatusPill();
+    feedController.refreshLocalizedStatus();
+    apply24hArcsToGlobe();
+    if (lastMetricsSnapshot) updateServerMetricsUI(lastMetricsSnapshot, false);
+    btnPauseFeed.textContent = feedPaused ? t('btnResume') : t('btnPause');
+    rebuildFeedList();
+    refreshPeriodicUI(Date.now());
+  });
+
   toggle24h.addEventListener('change', () => {
     globe.setShow24h(toggle24h.checked);
     apply24hArcsToGlobe();
   });
 
-  // 地球自转开关
   toggleRotate.addEventListener('change', () => {
     globe.setAutoRotate(toggleRotate.checked);
   });
 
-  // 仿真强度切换
   const intensityBtns = document.querySelectorAll<HTMLButtonElement>('[data-intensity]');
   function syncIntensityButtons(): void {
     intensityBtns.forEach((btn) => {
@@ -847,18 +922,17 @@ function main(): void {
     btn.addEventListener('click', () => {
       const val = btn.dataset.intensity as FeedConfig['simIntensity'];
       feedConfig.simIntensity = val;
-      localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
       syncIntensityButtons();
+      localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
       feedController.updateSimIntensity(val);
     });
   });
 
-  // 流量过滤 Tab
-  const filterTabs = document.querySelectorAll<HTMLButtonElement>('[data-filter]');
-  filterTabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      feedFilter = tab.dataset.filter as 'all' | 'threat' | 'large';
-      filterTabs.forEach((t) => t.classList.toggle('is-active', t === tab));
+  const filterBtns = document.querySelectorAll<HTMLButtonElement>('[data-filter]');
+  filterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      feedFilter = (btn.dataset.filter as typeof feedFilter) || 'all';
+      filterBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
       rebuildFeedList();
     });
   });
@@ -866,20 +940,23 @@ function main(): void {
   btnPauseFeed.addEventListener('click', () => {
     feedPaused = !feedPaused;
     btnPauseFeed.setAttribute('aria-pressed', String(feedPaused));
-    btnPauseFeed.textContent = feedPaused ? '继续列表' : '暂停列表';
+    btnPauseFeed.textContent = feedPaused ? t('btnResume') : t('btnPause');
     if (!feedPaused) rebuildFeedList();
   });
 
-  btnFocusServer.addEventListener('click', () => globe.focusServer());
-  btnAttackDrill.addEventListener('click', () => feedController.triggerAttackDrill());
+  btnFocusServer.addEventListener('click', () => {
+    globe.focusServer();
+  });
+
+  btnAttackDrill.addEventListener('click', () => {
+    feedController.triggerAttackDrill();
+  });
 
   btnToggleHud.addEventListener('click', () => {
     const minimal = appEl.classList.toggle('is-minimal');
     btnToggleHud.setAttribute('aria-pressed', String(minimal));
-    btnToggleHud.textContent = minimal ? '展开面板' : '精简视图';
   });
 
-  // 原生 dialog 配置弹窗（含 closedby="any" 降级回退）
   function populateConfigForm(): void {
     cfgServerLabel.value = serverNode.label;
     cfgServerIp.value = serverNode.ip;
@@ -889,6 +966,8 @@ function main(): void {
     cfgFeedMode.value = feedConfig.mode;
     cfgFeedEndpoint.value = feedConfig.endpoint;
     cfgFeedToken.value = feedConfig.token;
+    quickKeyInput.value = '';
+    quickKeyFeedback.hidden = true;
   }
 
   btnOpenConfig.addEventListener('click', () => {
@@ -899,63 +978,137 @@ function main(): void {
   btnCloseConfig.addEventListener('click', () => configDialog.close());
   btnCancelConfig.addEventListener('click', () => configDialog.close());
 
-  btnResetDefault.addEventListener('click', () => {
-    cfgServerLabel.value = DEFAULT_SERVER.label;
-    cfgServerIp.value = DEFAULT_SERVER.ip;
-    cfgServerCity.value = DEFAULT_SERVER.city;
-    cfgServerLat.value = String(DEFAULT_SERVER.lat);
-    cfgServerLon.value = String(DEFAULT_SERVER.lon);
-  });
+  // 一键密钥解析与立即连接
+  function handleQuickKeyConnect(): void {
+    const parsed = decodeConnectionKey(quickKeyInput.value);
+    if (!parsed) {
+      quickKeyFeedback.hidden = false;
+      quickKeyFeedback.className = 'quick-key-feedback is-error';
+      quickKeyFeedback.textContent = t('qkInvalid');
+      return;
+    }
 
-  configDialog.addEventListener('close', () => {
-    configDialog.returnValue = '';
-  });
+    feedConfig = {
+      ...feedConfig,
+      mode: parsed.m,
+      endpoint: parsed.u,
+      token: parsed.t,
+    };
+    if (parsed.n || parsed.ip) {
+      serverNode = {
+        ...serverNode,
+        label: parsed.n || serverNode.label,
+        ip: parsed.ip || serverNode.ip,
+      };
+    }
 
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    let pointerDownOnBackdrop = false;
-    configDialog.addEventListener('pointerdown', (e) => {
-      pointerDownOnBackdrop = e.target === configDialog;
-    });
-    configDialog.addEventListener('pointerup', (e) => {
-      if (pointerDownOnBackdrop && e.target === configDialog) {
-        configDialog.close();
-      }
-      pointerDownOnBackdrop = false;
-    });
+    localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
+    localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
+
+    syncServerLabels();
+    globe.updateServerNode(serverNode);
+    feedController.start(feedConfig);
+
+    quickKeyInput.value = '';
+    quickKeyFeedback.hidden = false;
+    quickKeyFeedback.className = 'quick-key-feedback';
+    quickKeyFeedback.textContent = t('qkConnectedToast');
+    configDialog.close();
   }
 
-  configForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const nextServer: ServerNode = {
-      label: cfgServerLabel.value.trim() || '服务器',
+  btnQuickConnect.addEventListener('click', handleQuickKeyConnect);
+  quickKeyInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      handleQuickKeyConnect();
+    }
+  });
+
+  // 导出复制当前配置的一键接入密钥
+  btnCopyKey.addEventListener('click', async () => {
+    const mode = feedConfig.mode === 'sse' ? 'sse' : 'ws';
+    const key = encodeConnectionKey({
+      v: 1,
+      m: mode,
+      u: feedConfig.endpoint.trim() || 'wss://monitor.example.com/traffic-monitor/ws',
+      t: feedConfig.token.trim(),
+      n: serverNode.label,
+      ip: serverNode.ip,
+    });
+    try {
+      await navigator.clipboard.writeText(key);
+      const orig = t('qkBtnCopy');
+      btnCopyKey.textContent = t('qkCopied');
+      window.setTimeout(() => {
+        btnCopyKey.textContent = orig;
+      }, 1800);
+    } catch {
+      quickKeyInput.type = 'text';
+      quickKeyInput.value = key;
+      quickKeyInput.select();
+    }
+  });
+
+  // 部署命令一键复制按钮
+  document.querySelectorAll<HTMLButtonElement>('.btn-copy-cmd').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.dataset.copyTarget;
+      const codeEl = targetId ? document.getElementById(targetId) : null;
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || '');
+        btn.textContent = t('cmdCopied');
+        window.setTimeout(() => {
+          btn.textContent = t('btnCopyCmd');
+        }, 1600);
+      } catch {
+        // ignore
+      }
+    });
+  });
+
+  btnResetDefault.addEventListener('click', () => {
+    cfgServerLabel.value = t('serverDefaultLabel');
+    cfgServerIp.value = DEFAULT_SERVER.ip;
+    cfgServerCity.value = t('serverDefaultCity');
+    cfgServerLat.value = String(DEFAULT_SERVER.lat);
+    cfgServerLon.value = String(DEFAULT_SERVER.lon);
+    cfgFeedMode.value = 'sim';
+  });
+
+  configForm.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const lat = Number(cfgServerLat.value);
+    const lon = Number(cfgServerLon.value);
+    serverNode = {
+      label: cfgServerLabel.value.trim() || t('serverDefaultLabel'),
       ip: cfgServerIp.value.trim() || DEFAULT_SERVER.ip,
-      city: cfgServerCity.value.trim() || '源站节点',
-      country: serverNode.country,
-      lat: Number(cfgServerLat.value),
-      lon: Number(cfgServerLon.value),
+      city: cfgServerCity.value.trim() || t('serverDefaultCity'),
+      country: serverNode.country || 'HK',
+      lat: Number.isFinite(lat) ? Math.max(-90, Math.min(90, lat)) : DEFAULT_SERVER.lat,
+      lon: Number.isFinite(lon) ? Math.max(-180, Math.min(180, lon)) : DEFAULT_SERVER.lon,
     };
-    const nextFeed: FeedConfig = {
+
+    feedConfig = {
+      ...feedConfig,
       mode: cfgFeedMode.value as FeedConfig['mode'],
       endpoint: cfgFeedEndpoint.value.trim(),
       token: cfgFeedToken.value.trim(),
-      simIntensity: feedConfig.simIntensity,
     };
 
-    serverNode = nextServer;
-    feedConfig = nextFeed;
     localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
     localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
 
     syncServerLabels();
     globe.updateServerNode(serverNode);
-    apply24hArcsToGlobe();
     globe.focusServer();
+    apply24hArcsToGlobe();
     feedController.start(feedConfig);
     configDialog.close();
   });
 
-  // 启动实时流（默认高拟真仿真模式，开箱即用）
   feedController.start(feedConfig);
+  window.setTimeout(() => globe.focusServer(), 150);
 
   window.addEventListener('beforeunload', () => {
     window.clearInterval(uiTimer);

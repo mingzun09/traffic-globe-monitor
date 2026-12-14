@@ -1,35 +1,58 @@
 # Traffic Globe Monitor
 
-> **在线实时预览（GitHub Pages）**：https://mingzun09.github.io/traffic-globe-monitor/  
-> 默认以高拟真仿真流运行，支持直接在网页右上角「数据源 / 配置」填入你自己的 `wss://` 或 `SSE` 地址接入真实服务器流量。
+> **在线实时监控台（GitHub Pages，支持简体中文 / 繁體中文 / English / 日本語）**：  
+> https://mingzun09.github.io/traffic-globe-monitor/  
+> 默认以本地仿真演示运行；在你的服务器上执行下方**一条命令**即可自动完成部署并输出 **`tgm1_...` 一键接入密钥**，粘贴进网页即可秒连（WSS 首帧加密鉴权，URL 零密钥留痕）。
 
-基于 **Three.js + TypeScript + Vite** 与 **零依赖 Node.js 采集转发服务** 构建的 3D 可旋转地球服务器流量监控、实时威胁检测与轻量化系统资源遥测大屏。
+基于 **Three.js + TypeScript + Vite** 与 **零外部依赖纯 Go 静态守护进程 (`tgm-agent`, 常驻内存仅 `~8 MB`)** 构建的 3D 可旋转地球服务器实时流量监控、威胁态势感知与轻量化硬件遥测控制台。
 
-默认内置高拟真仿真流，拉取即可在本地开箱预览；生产环境可通过 **Nginx 零落盘 UDP Syslog → WebSocket / SSE** 接入真实线上流量，并支持同步 **Cloudflare 边缘 WAF / AI 爬虫 / Rate Limit 拦截事件** 与源站 **CPU / 内存 / 硬盘读写 / 网卡上下行带宽** 实时变化。
+---
+
+## 一条命令部署（Linux / Ubuntu / macOS / Windows）
+
+安装脚本会自动识别系统与 CPU 架构（`amd64` / `arm64`）、校验二进制 `SHA-256` 签名、探测服务器公网 IP 与地理坐标、配置系统级安全沙箱守护进程（`systemd` / `launchd` / Windows 计划任务），并在终端直接输出 **`tgm1_...` 一键接入密钥**：
+
+### 1. Linux（Ubuntu / Debian / CentOS / Rocky / Alpine / Arch）& macOS
+
+```bash
+curl -fsSL https://mingzun09.github.io/traffic-globe-monitor/install.sh | sudo bash
+```
+
+### 2. 含 HTTPS 域名 + Cloudflare 边缘 WAF 一键自动配置（推荐）
+
+只需传入 `--domain` 与 `--cf-token`，`tgm-agent cf-setup` 会**自动发现 `CF_ZONE_ID`、自动开启 Cloudflare `Add visitor location headers` 访客经纬度头、自动同步自定义 WAF/限流规则名称**，无需手工查填 Zone ID 或规则 JSON：
+
+```bash
+curl -fsSL https://mingzun09.github.io/traffic-globe-monitor/install.sh | sudo bash -s -- \
+  --domain monitor.example.com \
+  --cf-token <CF_API_TOKEN>
+```
+
+> 若后续单独开启或更新 Cloudflare 边缘联动，也可随时运行：  
+> `sudo tgm-agent cf-setup --token <CF_API_TOKEN> --domain monitor.example.com`  
+> 重新查看或生成单行接入密钥：  
+> `sudo tgm-agent key --endpoint wss://monitor.example.com/traffic-monitor/ws`
+
+### 3. Windows Server / Windows 10 / 11（PowerShell）
+
+```powershell
+irm https://mingzun09.github.io/traffic-globe-monitor/install.ps1 | iex
+```
 
 ---
 
 ## 核心特性
 
-- **纯离线 3D 可旋转地球**：使用 `world-atlas` + `topojson-client` 在浏览器本地动态生成 4096×2048 暗色科技地球与海洋高光贴图，无需任何外链地图/图片 CDN；支持 360° 自由拖拽旋转、滚轮缩放、缓慢自转与点击定位。
-- **GPU 着色器缩放自适应弧线**：通过自定义 `ShaderMaterial` 顶点着色器按镜头距地表距离实时缩放弧线管径、源点、波纹与服务器光柱（零几何重建开销），放大查看密集城市细节时弧线自动收细、不遮挡海岸线。
-- **1 分钟五段式多段渐隐**：单次（非持续连接）入站流量弧线从来源 IP 物理位置升空落到 `服务器`，最多展示 **60 秒**，按 5 段透明度渐隐（`0–10s: 100%` → `10–25s: 78%` → `25–40s: 52%` → `40–52s: 26%` → `52–60s: 10% → 0%`）后自动销毁释放 GPU 资源。
-- **独立 24 小时流量弧线开关**：左侧控制面板提供独立开关，可随时叠加或隐藏 24 小时聚合流量弧线，与 1 分钟实时高亮弧线清晰区分。
-- **按流量大小与威胁级别着色**：
-  - `< 50 KB`：青蓝 `#38bdf8`
-  - `50 KB – 1 MB`：翠绿 `#34d399`
-  - `1 – 5 MB`：琥珀金 `#fbbf24`
-  - `> 5 MB`：炽橙 `#fb923c`
-  - 高危威胁 / WAF 拦截 / 扫描 / 高频 429 洪峰：绯红 `#f43f5e`
-- **实时威胁检测 + 高流量/连续发包独立监控列表**：
-  - 自动识别漏洞路径扫描（`/.env`、`wp-login.php`、`/.git`、`nuclei` 等）、AI 爬虫、高频 `429` 洪峰与 `403/444` 拦截；
-  - 右侧常驻独立的「**高流量 / 连续发包**」60 秒滑动排行榜，自动筛出连续高频发包或单 IP 大流量源并按严重度排序，点击任意条目可直接旋转聚焦该 IP。
-- **超轻量、零落盘服务器实时遥测**：
-  - 采集端采用纯 Node.js 标准库（零 npm 依赖，单进程约 `40–65 MB` 内存，不写任何磁盘日志）；
-  - 直接读取 Linux 内核内存文件（`/proc/stat`、`/proc/meminfo`、`/proc/diskstats`、`/proc/net/dev`）每 2 秒推送 **CPU、内存、Swap、硬盘读/写速率、网卡入/出带宽**；**无监控客户端连接时自动暂停采样，零 CPU 占用**。
-- **Cloudflare 深度整合（免费版即可）**：
-  - 支持直接读取 Cloudflare Managed Transform `Add visitor location headers` 注入的城市与经纬度请求头（0 ms 延迟、免维护 GeoIP 数据库）；
-  - 可选配置只读 API Token 轮询 GraphQL `firewallEventsAdaptive`，将在 Cloudflare 边缘已被拦掉、未到达源站的 WAF / AI 爬虫攻击同步推送为 `CF 边缘` 红弧。
+- **四语言自适应高质感控制台**：原生支持 **简体中文 (`zh-CN`) / 繁體中文 (`zh-TW`) / English (`en`) / 日本語 (`ja`)** 实时无刷新切换，针对多语种字符宽度差异做全链路弹性防溢出排版；采用克制深空黑曜石毛玻璃设计，突出核心指标与异常告警。
+- **单密钥秒连 (`tgm1_` Quick-Connect Key) + WSS 首帧加密鉴权**：将服务器地址、接入模式与 Token 编码为单串 `tgm1_...` 密钥，仅在浏览器本地内存解码并通过 TLS 加密后的 WebSocket 首帧 `{"type":"auth","token":"..."}` 完成恒定时间校验，地址栏与各级访问日志**零 Token 暴露**。
+- **纯离线 3D 可旋转地球**：使用 `world-atlas` + `topojson-client` 在浏览器本地动态生成 4096×2048 地球与海洋高光贴图，零外部地图 CDN 依赖；支持 360° 自由旋转、滚轮缩放、平滑自转与点击定位。
+- **GPU 着色器缩放自适应弧线**：通过自定义 `ShaderMaterial` 顶点着色器按镜头距地表距离实时缩放弧线管径、源点、波纹与定位信标（零几何重建开销），放大查看密集区域时弧线自动收细、不遮挡海岸线。
+- **1 分钟五段式多段渐隐 + 独立 24h 历史弧线开关**：单次非持续请求弧线最多展示 **60 秒**（`100% → 78% → 52% → 26% → 10% → 0%` 五段平滑衰减后自动释放 GPU 资源）；左侧提供独立 `24h` 历史聚合弧线叠加开关。
+- **实时威胁检测 + 高频/大流量源 IP 榜单 + 完整时间戳**：顶栏内置实时日期时钟，右侧安全态势、60s 高频/大流量源 IP 榜与实时事件流均精确记录完整本地日期时间（`YYYY-MM-DD HH:mm:ss`），纯内存滑动窗口、**零数据库/零磁盘写入**。
+- **极致轻量与安全的 Go 静态守护进程 (`agent-go/`)**：
+  - `100%` Go 标准库实现（`CGO_ENABLED=0`，**零第三方包依赖**，杜绝供应链投毒），常驻内存仅 **`~7–12 MB RSS`**（相比 Node.js 降低约 `85%`），`systemd` 硬限制 `MemoryMax=48M`、`CPUQuota=15%`、`ProtectSystem=strict`；
+  - Linux 直接读取 `/proc/*`、Windows 直接调用 `kernel32.dll` Win32 内核 API（零子进程 fork），**无客户端观看时自动休眠硬件采样（0% CPU 开销）**；
+  - 同时保留 `origin-collector/server.mjs` 零依赖 Node.js 版本供二次定制。
 
 ---
 

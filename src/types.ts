@@ -1,3 +1,5 @@
+import { dict, t } from './i18n';
+
 export type ThreatLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
 
 export type TrafficTierKey = 'small' | 'medium' | 'large' | 'xlarge' | 'threat';
@@ -70,6 +72,57 @@ export interface FeedConfig {
   simIntensity: 'low' | 'normal' | 'surge';
 }
 
+export interface ConnectionKeyPayload {
+  v: number;
+  m: 'ws' | 'sse';
+  u: string;
+  t: string;
+  n?: string;
+  ip?: string;
+}
+
+/** 生成与 Go 守护进程 `tgm-agent key` 完全字节兼容的 `tgm1_` 一键接入密钥 */
+export function encodeConnectionKey(payload: ConnectionKeyPayload): string {
+  const utf8 = new TextEncoder().encode(JSON.stringify(payload));
+  let bin = '';
+  for (let i = 0; i < utf8.length; i++) {
+    bin += String.fromCharCode(utf8[i]);
+  }
+  const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `tgm1_${b64url}`;
+}
+
+/** 解析 `tgm1_` 一键接入密钥（自动清理终端换行与首尾引号空白） */
+export function decodeConnectionKey(rawInput: string): ConnectionKeyPayload | null {
+  const cleaned = rawInput.trim().replace(/^['"`]|['"`]$/g, '').replace(/\s+/g, '');
+  if (!cleaned.startsWith('tgm1_')) return null;
+  const body = cleaned.slice(5);
+  if (!body) return null;
+  try {
+    let b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4 !== 0) b64 += '=';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<ConnectionKeyPayload>;
+    if ((parsed.m !== 'ws' && parsed.m !== 'sse') || typeof parsed.u !== 'string' || !parsed.u.trim()) {
+      return null;
+    }
+    return {
+      v: typeof parsed.v === 'number' ? parsed.v : 1,
+      m: parsed.m,
+      u: parsed.u.trim(),
+      t: typeof parsed.t === 'string' ? parsed.t.trim() : '',
+      n: typeof parsed.n === 'string' && parsed.n.trim() ? parsed.n.trim() : undefined,
+      ip: typeof parsed.ip === 'string' && parsed.ip.trim() ? parsed.ip.trim() : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface TierStyle {
   key: TrafficTierKey;
   label: string;
@@ -82,45 +135,65 @@ export interface TierStyle {
 export const TRAFFIC_TIERS: Record<TrafficTierKey, TierStyle> = {
   small: {
     key: 'small',
-    label: '轻量流量',
+    label: 'Light',
     rangeText: '< 50 KB',
     hex: '#38bdf8',
     colorInt: 0x38bdf8,
-    arcRadius: 0.0022,
+    arcRadius: 0.002,
   },
   medium: {
     key: 'medium',
-    label: '常规业务',
+    label: 'Standard',
     rangeText: '50 KB – 1 MB',
     hex: '#34d399',
     colorInt: 0x34d399,
-    arcRadius: 0.003,
+    arcRadius: 0.0028,
   },
   large: {
     key: 'large',
-    label: '中高流量',
+    label: 'Elevated',
     rangeText: '1 – 5 MB',
-    hex: '#fbbf24',
-    colorInt: 0xfbbf24,
-    arcRadius: 0.004,
+    hex: '#f59e0b',
+    colorInt: 0xf59e0b,
+    arcRadius: 0.0038,
   },
   xlarge: {
     key: 'xlarge',
-    label: '大包突发',
+    label: 'Heavy',
     rangeText: '> 5 MB',
-    hex: '#fb923c',
-    colorInt: 0xfb923c,
-    arcRadius: 0.0052,
+    hex: '#f97316',
+    colorInt: 0xf97316,
+    arcRadius: 0.0048,
   },
   threat: {
     key: 'threat',
-    label: '威胁 / 攻击',
-    rangeText: 'WAF / 扫描 / 洪峰',
+    label: 'Threat',
+    rangeText: 'WAF / Scan / 429',
     hex: '#f43f5e',
     colorInt: 0xf43f5e,
-    arcRadius: 0.0048,
+    arcRadius: 0.0044,
   },
 };
+
+export function getTierLabel(key: TrafficTierKey): string {
+  switch (key) {
+    case 'small':
+      return t('tierSmall');
+    case 'medium':
+      return t('tierMedium');
+    case 'large':
+      return t('tierLarge');
+    case 'xlarge':
+      return t('tierXlarge');
+    case 'threat':
+      return t('tierThreat');
+  }
+}
+
+export function getTierRange(key: TrafficTierKey): string {
+  if (key === 'threat') return t('tierThreatRange');
+  return TRAFFIC_TIERS[key].rangeText;
+}
 
 export function classifyTrafficTier(bytes: number, threatLevel: ThreatLevel): TierStyle {
   if (threatLevel === 'high' || threatLevel === 'critical') {
@@ -140,45 +213,39 @@ export function classify24hTier(totalBytes: number, threatCount: number, maxThre
   return TRAFFIC_TIERS.small;
 }
 
-/**
- * 1 分钟（60s）多段式透明度衰减：
- * 0–10s  : 1.00（高亮峰值）
- * 10–25s : 0.78（强可见）
- * 25–40s : 0.52（中度衰减）
- * 40–52s : 0.26（弱余晖）
- * 52–60s : 0.10（极弱残影，并在末尾平滑归零）
- * >= 60s : 0.00（彻底消失）
- */
 export interface FadeStageInfo {
   opacity: number;
   stageIndex: number; // 1..5, 0 = expired
   stageLabel: string;
 }
 
-const FADE_SEGMENTS: Array<{ maxSec: number; opacity: number; label: string }> = [
-  { maxSec: 10, opacity: 1.0, label: '段 1 · 高亮 (0–10s)' },
-  { maxSec: 25, opacity: 0.78, label: '段 2 · 清晰 (10–25s)' },
-  { maxSec: 40, opacity: 0.52, label: '段 3 · 衰减 (25–40s)' },
-  { maxSec: 52, opacity: 0.26, label: '段 4 · 余晖 (40–52s)' },
-  { maxSec: 60, opacity: 0.1, label: '段 5 · 残影 (52–60s)' },
+const FADE_SEGMENTS: Array<{
+  maxSec: number;
+  opacity: number;
+  labelKey: 'fadeS1' | 'fadeS2' | 'fadeS3' | 'fadeS4' | 'fadeS5';
+}> = [
+  { maxSec: 10, opacity: 1.0, labelKey: 'fadeS1' },
+  { maxSec: 25, opacity: 0.78, labelKey: 'fadeS2' },
+  { maxSec: 40, opacity: 0.52, labelKey: 'fadeS3' },
+  { maxSec: 52, opacity: 0.26, labelKey: 'fadeS4' },
+  { maxSec: 60, opacity: 0.1, labelKey: 'fadeS5' },
 ];
 
 export function computeOneMinuteFade(ageSec: number): FadeStageInfo {
-  if (ageSec < 0) return { opacity: 1, stageIndex: 1, stageLabel: FADE_SEGMENTS[0].label };
-  if (ageSec >= 60) return { opacity: 0, stageIndex: 0, stageLabel: '已消失' };
+  if (ageSec < 0) return { opacity: 1, stageIndex: 1, stageLabel: t(FADE_SEGMENTS[0].labelKey) };
+  if (ageSec >= 60) return { opacity: 0, stageIndex: 0, stageLabel: t('fadeExpired') };
 
   for (let i = 0; i < FADE_SEGMENTS.length; i++) {
     const seg = FADE_SEGMENTS[i];
     if (ageSec < seg.maxSec) {
-      // 在最后 2 秒（58–60s）平滑淡出到 0，避免突兀闪灭
       if (i === FADE_SEGMENTS.length - 1 && ageSec > 58) {
-        const t = (60 - ageSec) / 2;
-        return { opacity: seg.opacity * Math.max(0, t), stageIndex: i + 1, stageLabel: seg.label };
+        const k = (60 - ageSec) / 2;
+        return { opacity: seg.opacity * Math.max(0, k), stageIndex: i + 1, stageLabel: t(seg.labelKey) };
       }
-      return { opacity: seg.opacity, stageIndex: i + 1, stageLabel: seg.label };
+      return { opacity: seg.opacity, stageIndex: i + 1, stageLabel: t(seg.labelKey) };
     }
   }
-  return { opacity: 0, stageIndex: 0, stageLabel: '已消失' };
+  return { opacity: 0, stageIndex: 0, stageLabel: t('fadeExpired') };
 }
 
 export function formatBytes(bytes: number): string {
@@ -193,8 +260,6 @@ export function formatRateBps(bps: number): string {
   if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
   return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
 }
-
-const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
@@ -214,13 +279,13 @@ export function formatTimeOnly(tsMs: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
-/** 返回顶部实时时钟所需的结构化日期、时间与本地时区偏移 */
+/** 返回顶部实时时钟所需的多语言日期、时间与本地时区偏移 */
 export function formatHudClock(tsMs: number): { dateText: string; timeText: string; iso: string } {
   const d = new Date(tsMs);
   const yyyy = d.getFullYear();
   const mm = pad2(d.getMonth() + 1);
   const dd = pad2(d.getDate());
-  const wk = WEEKDAY_LABELS[d.getDay()];
+  const wk = dict().weekdays[d.getDay()];
   const hh = pad2(d.getHours());
   const mi = pad2(d.getMinutes());
   const ss = pad2(d.getSeconds());
@@ -239,8 +304,8 @@ export function formatHudClock(tsMs: number): { dateText: string; timeText: stri
 
 export const DEFAULT_SERVER: ServerNode = {
   ip: '203.0.113.10',
-  label: '服务器',
-  city: '香港 / 示例节点',
+  label: 'Origin',
+  city: 'Hong Kong',
   country: 'HK',
   lat: 22.3193,
   lon: 114.1694,

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { ThreatLevel, TrafficEvent } from './types';
 
 const SCANNER_PATH_RE = /(\/\.env|^\/env$|\/\.git|wp-login\.php|wp-admin|xmlrpc\.php|phpinfo|\/vendor\/phpunit|\/@fs\/)/i;
@@ -39,27 +40,27 @@ export class ThreatDetector {
       if (SCANNER_UA_RE.test(event.ua) || SCANNER_PATH_RE.test(event.path)) {
         level = 'critical';
         category = 'scanner';
-        reason = `漏洞扫描探测 (${event.path})`;
+        reason = t('reasonScanner', { path: event.path });
       } else if (AI_BOT_UA_RE.test(event.ua)) {
         level = 'high';
         category = 'ai_bot';
-        reason = 'AI 爬虫抓取拦截';
+        reason = t('reasonAiBot', { ua: event.ua.slice(0, 32) || 'Bot' });
       } else if (event.status === 403 || event.status === 444) {
         level = 'high';
         category = 'waf_block';
-        reason = `WAF / 源站策略拦截 (HTTP ${event.status})`;
+        reason = t('reasonWafStatus', { code: event.status });
       } else if (event.status === 429 && win.length >= 4) {
         level = 'high';
         category = 'rate_flood';
-        reason = `单 IP 高频 429 洪峰 (${win.length} req/min)`;
+        reason = t('reasonFlood429', { n: win.length });
       } else if (event.status === 429) {
         level = 'medium';
         category = 'rate_flood';
-        reason = '触发源站限流 (HTTP 429)';
+        reason = t('reasonRate429');
       } else if (event.status >= 500) {
         level = 'medium';
         category = 'anomaly';
-        reason = `服务端异常响应 (HTTP ${event.status})`;
+        reason = t('reasonServerErr', { code: event.status });
       }
     }
 
