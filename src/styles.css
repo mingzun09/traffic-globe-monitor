@@ -511,16 +511,45 @@ select:focus-visible {
 
 input[type='checkbox'][switch] {
   accent-color: var(--accent-cyan);
-  font-size: 20px;
   flex-shrink: 0;
   cursor: pointer;
 }
 
-input[type='checkbox'][switch].switch {
-  --switch-background: #334a66;
-  --switch-thumb: #f8fafc;
-  top: 0;
+input[type='checkbox'][switch].switch-fallback {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 20px;
   margin: 0;
+  border-radius: 999px;
+  background: #2b4260;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+}
+
+input[type='checkbox'][switch].switch-fallback::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f8fafc;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s ease;
+}
+
+input[type='checkbox'][switch].switch-fallback:checked {
+  background: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+}
+
+input[type='checkbox'][switch].switch-fallback:checked::after {
+  transform: translateX(18px);
 }
 
 /* 仿真强度分段按钮 */

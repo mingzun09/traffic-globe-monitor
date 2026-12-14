@@ -16,10 +16,12 @@ import {
   type TrafficEvent,
 } from './types';
 
-// 仅在浏览器尚未原生支持 <input type="checkbox" switch> 时按需加载 polyfill
+// 在尚未原生支持 <input type="checkbox" switch> 的浏览器中启用零外部请求的胶囊开关降级
 if (!('switch' in HTMLInputElement.prototype)) {
-  void import('input-switch-polyfill/input-switch-polyfill.css');
-  void import('input-switch-polyfill');
+  document.querySelectorAll<HTMLInputElement>('input[type="checkbox"][switch]').forEach((el) => {
+    el.setAttribute('role', 'switch');
+    el.classList.add('switch-fallback');
+  });
 }
 
 const STORAGE_KEY_SERVER = 'tgm_globe_server_v1';
