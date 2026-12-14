@@ -1,0 +1,25 @@
+{
+  "name": "traffic-globe-monitor",
+  "version": "1.0.0",
+  "description": "3D Globe Real-Time Server Traffic, Threat Detection & Lightweight Resource Telemetry Dashboard",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
+  },
+  "dependencies": {
+    "input-switch-polyfill": "^1.0.4",
+    "three": "^0.172.0",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "@types/topojson-client": "^3.1.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

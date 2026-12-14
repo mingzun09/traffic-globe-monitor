@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>TRAFFIC GLOBE · 3D 服务器实时流量、威胁检测与资源态势</title>
+  </head>
+  <body>
+    <div id="app" class="noc-shell">
+      <!-- 全屏 3D 地球渲染画布 -->
+      <div id="globe-stage" class="globe-stage" aria-label="3D 地球服务器流量可视化"></div>
+
+      <!-- 跟随 3D 坐标投影的服务器主标牌（标名「服务器」） -->
+      <div id="server-label" class="server-label" aria-hidden="true">
+        <span class="server-label__dot"></span>
+        <span class="server-label__name" id="server-label-name">服务器</span>
+        <span class="server-label__ip" id="server-label-ip">203.0.113.10</span>
+      </div>
+
+      <!-- 悬停节点浮窗 -->
+      <div id="hover-tooltip" class="hover-tooltip" hidden></div>
+
+      <!-- 顶部战术状态栏 -->
+      <header class="hud-topbar">
+        <div class="brand-block">
+          <div class="brand-badge" aria-hidden="true">
+            <span class="brand-badge__pulse"></span>
+          </div>
+          <div>
+            <h1 class="brand-title">TRAFFIC GLOBE</h1>
+            <p class="brand-subtitle" id="feed-status-text">正在初始化 3D 态势引擎...</p>
+          </div>
+          <span class="status-pill status-pill--sim" id="feed-status-pill">SIM 仿真</span>
+        </div>
+
+        <div class="kpi-strip" aria-label="核心实时指标">
+          <div class="kpi-card">
+            <span class="kpi-label">活跃弧线 (≤60s)</span>
+            <strong class="kpi-value" id="kpi-live-arcs">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">实时入站速率</span>
+            <strong class="kpi-value" id="kpi-throughput">0.00 Mbps</strong>
+          </div>
+          <div class="kpi-card kpi-card--alert">
+            <span class="kpi-label">近 1 分钟威胁</span>
+            <strong class="kpi-value" id="kpi-threats-1m">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">24h 聚合源点</span>
+            <strong class="kpi-value" id="kpi-24h-nodes">0</strong>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn--ghost" id="btn-focus-server" title="镜头平滑聚焦到服务器">
+            聚焦服务器
+          </button>
+          <button type="button" class="btn btn--danger" id="btn-attack-drill" title="触发一波模拟攻击以验证威胁检测与红弧效果">
+            模拟攻击波
+          </button>
+          <button type="button" class="btn btn--primary" id="btn-open-config">
+            数据源 / 配置
+          </button>
+          <button type="button" class="btn btn--ghost btn--icon" id="btn-toggle-hud" title="切换精简大屏视图" aria-pressed="false">
+            精简视图
+          </button>
+        </div>
+      </header>
+
+      <!-- 左侧悬浮控制与图例面板 -->
+      <aside class="hud-panel hud-panel--left" aria-label="图层控制与图例">
+        <section class="panel-section">
+          <h2 class="section-title">图层与视角控制</h2>
+
+          <label class="switch-row" for="toggle-24h">
+            <span class="switch-row__text">
+              <strong>显示 24 小时流量弧线</strong>
+              <small id="history-24h-meta">独立开关 · 默认关闭，仅看近 1 分钟实时弧线</small>
+            </span>
+            <input type="checkbox" switch id="toggle-24h" />
+          </label>
+
+          <label class="switch-row" for="toggle-rotate">
+            <span class="switch-row__text">
+              <strong>地球缓慢自转</strong>
+              <small>拖拽可 360° 自由旋转，滚轮缩放</small>
+            </span>
+            <input type="checkbox" switch id="toggle-rotate" checked />
+          </label>
+
+          <div class="intensity-row" id="sim-intensity-wrap">
+            <span class="intensity-row__label">仿真流量强度</span>
+            <div class="segmented" role="group" aria-label="仿真流量强度">
+              <button type="button" class="segmented__btn" data-intensity="low">低频</button>
+              <button type="button" class="segmented__btn is-active" data-intensity="normal">正常</button>
+              <button type="button" class="segmented__btn" data-intensity="surge">突发高峰</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h2 class="section-title">流量大小着色图例</h2>
+          <ul class="tier-legend" id="tier-legend"></ul>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 class="section-title">1 分钟多段渐隐衰减</h2>
+            <span class="section-tag">非持续连接 ≤ 60s</span>
+          </div>
+          <div class="fade-ladder" aria-label="1分钟五段式透明度衰减说明">
+            <div class="fade-step">
+              <span class="fade-step__bar" style="--alpha: 1"></span>
+              <span class="fade-step__time">0–10s</span>
+              <span class="fade-step__pct">100%</span>
+            </div>
+            <div class="fade-step">
+              <span class="fade-step__bar" style="--alpha: 0.78"></span>
+              <span class="fade-step__time">10–25s</span>
+              <span class="fade-step__pct">78%</span>
+            </div>
+            <div class="fade-step">
+              <span class="fade-step__bar" style="--alpha: 0.52"></span>
+              <span class="fade-step__time">25–40s</span>
+              <span class="fade-step__pct">52%</span>
+            </div>
+            <div class="fade-step">
+              <span class="fade-step__bar" style="--alpha: 0.26"></span>
+              <span class="fade-step__time">40–52s</span>
+              <span class="fade-step__pct">26%</span>
+            </div>
+            <div class="fade-step">
+              <span class="fade-step__bar" style="--alpha: 0.12"></span>
+              <span class="fade-step__time">52–60s</span>
+              <span class="fade-step__pct">10%→0</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section telemetry-section" aria-label="服务器实时资源监控">
+          <div class="section-header">
+            <h2 class="section-title">服务器实时资源</h2>
+            <span class="section-tag" id="metric-load-tag">Load -- · 2s</span>
+          </div>
+
+          <div class="metric-bars">
+            <div class="metric-bar-row">
+              <div class="metric-bar-head">
+                <span>CPU</span>
+                <strong id="metric-cpu-text">--%</strong>
+              </div>
+              <div class="meter-track"><div class="meter-fill" id="metric-cpu-bar"></div></div>
+            </div>
+
+            <div class="metric-bar-row">
+              <div class="metric-bar-head">
+                <span>内存</span>
+                <strong id="metric-mem-text">-- / -- MB</strong>
+              </div>
+              <div class="meter-track"><div class="meter-fill" id="metric-mem-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="metric-io-grid">
+            <div class="metric-io-box">
+              <span class="metric-io-label">硬盘读写</span>
+              <div class="metric-io-vals">
+                <span id="metric-disk-r">读 --</span>
+                <span id="metric-disk-w">写 --</span>
+              </div>
+            </div>
+            <div class="metric-io-box">
+              <span class="metric-io-label">网卡带宽</span>
+              <div class="metric-io-vals">
+                <span class="val-rx" id="metric-net-rx">↓ -- Mbps</span>
+                <span class="val-tx" id="metric-net-tx">↑ -- Mbps</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sparkline-head">
+            <span class="sparkline-legend">
+              <i class="dot-rx"></i>入站
+              <i class="dot-tx"></i>出站
+              <i class="dot-cpu"></i>CPU
+            </span>
+            <span class="section-tag" id="sparkline-peak">峰值 0.0 Mbps</span>
+          </div>
+          <canvas id="throughput-sparkline" class="sparkline-canvas" width="268" height="62"></canvas>
+        </section>
+      </aside>
+
+      <!-- 右侧实时威胁检测与流量流面板 -->
+      <aside class="hud-panel hud-panel--right" aria-label="实时威胁检测与流量流">
+        <section class="panel-section threat-summary">
+          <div class="threat-banner threat-banner--normal" id="threat-banner">
+            <div>
+              <span class="threat-banner__kicker">全局威胁态势</span>
+              <strong class="threat-banner__level" id="threat-global-level">NORMAL · 正常</strong>
+            </div>
+            <span class="threat-banner__ips" id="threat-blocked-ips">0 个异常 IP</span>
+          </div>
+
+          <div class="threat-grid">
+            <div class="threat-chip">
+              <span>路径扫描</span>
+              <strong id="cnt-scanner">0</strong>
+            </div>
+            <div class="threat-chip">
+              <span>429 洪峰</span>
+              <strong id="cnt-rate-flood">0</strong>
+            </div>
+            <div class="threat-chip">
+              <span>AI 爬虫</span>
+              <strong id="cnt-ai-bot">0</strong>
+            </div>
+            <div class="threat-chip">
+              <span>WAF / 拦截</span>
+              <strong id="cnt-waf-block">0</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section burst-section" aria-label="高流量与连续发包监控">
+          <div class="section-header">
+            <h2 class="section-title">高流量 / 连续发包</h2>
+            <span class="section-tag" id="burst-count-tag">0 个源 IP · 60s</span>
+          </div>
+          <ul class="burst-list" id="burst-list"></ul>
+        </section>
+
+        <section class="panel-section feed-section">
+          <div class="feed-toolbar">
+            <div class="filter-tabs" role="tablist" aria-label="流量过滤">
+              <button type="button" class="filter-tab is-active" data-filter="all">全部流量</button>
+              <button type="button" class="filter-tab" data-filter="threat">仅威胁</button>
+              <button type="button" class="filter-tab" data-filter="large">大包 ≥1MB</button>
+            </div>
+            <button type="button" class="btn-mini" id="btn-pause-feed" aria-pressed="false">暂停列表</button>
+          </div>
+          <p class="feed-hint">点击任意记录可将 3D 地球平滑定位到来源 IP 物理位置</p>
+          <ul class="traffic-feed" id="traffic-feed" aria-live="off"></ul>
+        </section>
+      </aside>
+
+      <!-- 底部操作提示条 -->
+      <footer class="hud-footer">
+        <span id="server-coords-footer">服务器：203.0.113.10 · 香港 / 亚太节点 (22.32°N, 114.17°E)</span>
+        <span>左键拖拽旋转 · 滚轮缩放 · 悬停源点查看详情与渐隐阶段</span>
+      </footer>
+
+      <!-- 数据源、服务器位置与接入协议配置弹窗（原生 dialog） -->
+      <dialog id="config-dialog" class="config-dialog" closedby="any" aria-labelledby="config-dialog-title">
+        <div class="dialog-header">
+          <div>
+            <h2 id="config-dialog-title">服务器位置与实时数据源配置</h2>
+            <p class="dialog-subtitle">支持本地高拟真仿真，或直接接入源站 WebSocket / SSE 实时流量流</p>
+          </div>
+          <button type="button" class="btn btn--ghost btn--icon" id="btn-close-config" aria-label="关闭弹窗">✕</button>
+        </div>
+
+        <form id="config-form" class="dialog-body" method="dialog">
+          <div class="form-grid">
+            <fieldset class="form-group">
+              <legend>目标服务器标点（落点坐标）</legend>
+              <div class="field-row">
+                <label class="field">
+                  <span>服务器显示名称</span>
+                  <input type="text" id="cfg-server-label" required maxlength="24" />
+                </label>
+                <label class="field">
+                  <span>服务器 IP</span>
+                  <input type="text" id="cfg-server-ip" required />
+                </label>
+              </div>
+              <div class="field-row field-row--3">
+                <label class="field">
+                  <span>机房 / 城市描述</span>
+                  <input type="text" id="cfg-server-city" />
+                </label>
+                <label class="field">
+                  <span>纬度 (Lat)</span>
+                  <input type="number" id="cfg-server-lat" step="0.0001" min="-90" max="90" required />
+                </label>
+                <label class="field">
+                  <span>经度 (Lon)</span>
+                  <input type="number" id="cfg-server-lon" step="0.0001" min="-180" max="180" required />
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="form-group">
+              <legend>实时数据流接入模式</legend>
+              <div class="field-row">
+                <label class="field">
+                  <span>接入模式</span>
+                  <select id="cfg-feed-mode">
+                    <option value="sim">本地高拟真仿真（开箱演示模式）</option>
+                    <option value="ws">WebSocket 实时流（推荐生产接入）</option>
+                    <option value="sse">Server-Sent Events (SSE) 实时流</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>鉴权 Token（可选）</span>
+                  <input type="password" id="cfg-feed-token" placeholder="留空则不附带 token 参数" autocomplete="off" />
+                </label>
+              </div>
+              <label class="field">
+                <span>WS / SSE 接入地址</span>
+                <input type="url" id="cfg-feed-endpoint" placeholder="wss://monitor.example.com/traffic-monitor/ws" />
+              </label>
+            </fieldset>
+          </div>
+
+          <details class="protocol-box">
+            <summary>查看真实接入 JSON 协议与 Nginx 零落盘 UDP Syslog 示例</summary>
+            <div class="protocol-content">
+              <p>后端推送标准帧格式（支持 <code>traffic</code> 实时事件、<code>snapshot_24h</code> 24 小时聚合、<code>server_info</code> 服务器信息）：</p>
+              <pre><code>{
+  "type": "traffic",
+  "event": {
+    "id": "evt-9021",
+    "ts": 1797165000000,
+    "ip": "113.108.42.19",
+    "lat": 23.1291,
+    "lon": 113.2644,
+    "city": "广州",
+    "country": "CN",
+    "bytes": 8420000,
+    "method": "POST",
+    "path": "/api/v1/upload",
+    "status": 200,
+    "ua": "MyClient/2.4",
+    "persistent": false,
+    "threatLevel": "none"
+  }
+}</code></pre>
+              <p>源站 Nginx 内存级 UDP Syslog 采集（不写磁盘，直接复用已还原的真实客户端 IP）：</p>
+              <pre><code>log_format traffic_globe_json escape=json '{"ts":$msec,"ip":"$remote_addr","bytes":$bytes_sent,"req_bytes":$request_length,"method":"$request_method","path":"$uri","status":$status,"ua":"$http_user_agent","country":"$http_cf_ipcountry","city":"$http_cf_ipcity","lat":"$http_cf_iplatitude","lon":"$http_cf_iplongitude"}';
+access_log syslog:server=127.0.0.1:5514,facility=local7,tag=traffic_globe,nohostname traffic_globe_json;</code></pre>
+            </div>
+          </details>
+
+          <div class="dialog-footer">
+            <button type="button" class="btn btn--ghost" id="btn-reset-default">恢复默认服务器</button>
+            <div class="dialog-footer__right">
+              <button type="button" class="btn btn--ghost" id="btn-cancel-config">取消</button>
+              <button type="submit" class="btn btn--primary">应用并生效</button>
+            </div>
+          </div>
+        </form>
+      </dialog>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

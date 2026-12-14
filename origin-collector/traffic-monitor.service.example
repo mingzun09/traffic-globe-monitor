@@ -1,0 +1,24 @@
+[Unit]
+Description=Traffic Globe Monitor (Zero-Disk Nginx UDP Syslog to WS/SSE Relay)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/traffic-globe-monitor/env
+# 如使用 nvm 或自定义 Node 路径，请将 /usr/bin/node 替换为 which node 输出的绝对路径（需 Node.js 20+）
+ExecStart=/usr/bin/node /opt/traffic-globe-monitor/server.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TasksMax=32
+LimitNOFILE=2048
+MemoryMax=128M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

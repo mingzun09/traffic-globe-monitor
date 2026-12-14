@@ -1,0 +1,51 @@
+# ==============================================================================
+# 1. 放入 http {} 上下文（例如 /etc/nginx/conf.d/00-traffic-globe-log.conf）
+#    注意文件名以 00- 开头，确保早于其他站点 server {} 加载！
+#    同时采集 $bytes_sent（下行）和 $request_length（上行），大包上传同样按体积着色。
+#    $http_cf_ip* 请求头在开启 Cloudflare「Add visitor location headers」后自动生效，
+#    未走 Cloudflare 时自动留空，后端会无缝回退到内置 GeoIP 缓存。
+# ==============================================================================
+log_format traffic_globe_json escape=json '{"ts":$msec,"ip":"$remote_addr","bytes":$bytes_sent,"req_bytes":$request_length,"method":"$request_method","path":"$uri","status":$status,"ua":"$http_user_agent","country":"$http_cf_ipcountry","city":"$http_cf_ipcity","lat":"$http_cf_iplatitude","lon":"$http_cf_iplongitude"}';
+
+
+# ==============================================================================
+# 2. 在目标站点的 server {} 块内：
+#    (a) 添加零落盘 UDP Syslog 外发（不会写任何磁盘日志文件，不影响原有 access_log）：
+#        access_log syslog:server=127.0.0.1:5514,facility=local7,tag=traffic_globe,nohostname traffic_globe_json;
+#    (b) 若走 Cloudflare 代理，请确认 server {} 已配置 real_ip_header CF-Connecting-IP;
+#        使 $remote_addr 还原为真实访客 IP（而非 CDN 节点 IP）。
+#    (c) 引入以下反代片段（例如保存为 /etc/nginx/snippets/traffic-globe-proxy.conf 并 include）：
+# ==============================================================================
+
+location = /traffic-monitor/ws {
+    access_log off; # 防止监控连接本身产生自循环流量
+    proxy_pass http://127.0.0.1:18787;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+}
+
+location = /traffic-monitor/events {
+    access_log off;
+    proxy_pass http://127.0.0.1:18787;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 3600s;
+    proxy_buffering off;
+    add_header Cache-Control "no-cache" always;
+}
+
+location = /traffic-monitor/health {
+    access_log off;
+    proxy_pass http://127.0.0.1:18787;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+}
