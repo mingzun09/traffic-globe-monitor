@@ -21,6 +21,9 @@ const HTTP_PORT = Number(process.env.HTTP_PORT || 18787);
 const ROUTE_PREFIX = (process.env.ROUTE_PREFIX || '/traffic-monitor').replace(/\/+$/, '');
 const MONITOR_TOKEN = (process.env.MONITOR_TOKEN || '').trim();
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 12);
+const MAX_PENDING_AUTH = Number(process.env.MAX_PENDING_AUTH || 16);
+const WS_AUTH_TIMEOUT_MS = Number(process.env.WS_AUTH_TIMEOUT_MS || 5000);
+const WS_ALLOW_QUERY_TOKEN = process.env.WS_ALLOW_QUERY_TOKEN === '1';
 const MAX_EVENTS_PER_SEC = Number(process.env.MAX_EVENTS_PER_SEC || 35);
 const FLOOD_429_PER_MIN = Math.max(3, Number(process.env.FLOOD_429_PER_MIN || 15));
 
@@ -337,7 +340,8 @@ function build24hSnapshot() {
 }
 
 // ---------- 纯标准库 RFC 6455 WebSocket + SSE 广播管理 ----------
-const wsClients = new Set(); // Set<{ socket, alive }>
+const wsClients = new Set(); // Set<{ socket, alive }>（仅含已通过鉴权的连接）
+const pendingWsAuth = new Set(); // Set<net.Socket>（等待首帧鉴权的临时连接）
 const sseClients = new Set(); // Set<http.ServerResponse>
 
 function encodeWsFrame(opcode, payloadBuf) {
@@ -359,6 +363,57 @@ function encodeWsFrame(opcode, payloadBuf) {
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payloadBuf]);
+}
+
+function encodeWsCloseFrame(code, reason = '') {
+  const reasonBuf = Buffer.from(reason, 'utf8').subarray(0, 120);
+  const payload = Buffer.alloc(2 + reasonBuf.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBuf.copy(payload, 2);
+  return encodeWsFrame(0x8, payload);
+}
+
+/** 解码客户端发来的 RFC 6455 掩码帧（支持多帧粘包与分片缓冲） */
+function consumeClientWsFrames(state, onFrame) {
+  while (state.buf.length >= 2) {
+    const b0 = state.buf[0];
+    const b1 = state.buf[1];
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let payloadLen = b1 & 0x7f;
+    let offset = 2;
+
+    if (payloadLen === 126) {
+      if (state.buf.length < 4) return;
+      payloadLen = state.buf.readUInt16BE(2);
+      offset = 4;
+    } else if (payloadLen === 127) {
+      // 控制/鉴权帧不应超过 64 KB，拒绝超大帧防内存耗尽
+      onFrame(0x8, Buffer.alloc(0));
+      return;
+    }
+
+    if (payloadLen > 8192) {
+      onFrame(0x8, Buffer.alloc(0));
+      return;
+    }
+
+    const maskLen = masked ? 4 : 0;
+    const totalLen = offset + maskLen + payloadLen;
+    if (state.buf.length < totalLen) return;
+
+    let payload = state.buf.subarray(offset + maskLen, totalLen);
+    if (masked) {
+      const mask = state.buf.subarray(offset, offset + 4);
+      const unmasked = Buffer.allocUnsafe(payloadLen);
+      for (let i = 0; i < payloadLen; i++) {
+        unmasked[i] = payload[i] ^ mask[i & 3];
+      }
+      payload = unmasked;
+    }
+    state.buf = state.buf.subarray(totalLen);
+    onFrame(opcode, payload);
+  }
 }
 
 function sendWsText(client, text) {
@@ -761,17 +816,22 @@ setInterval(() => {
 }, 2000).unref();
 
 // ---------- 3. HTTP / WebSocket / SSE 鉴权服务 ----------
-function isAuthorized(req, urlObj) {
-  let provided = urlObj.searchParams.get('token') || '';
-  if (!provided) {
-    const auth = req.headers.authorization || '';
-    if (auth.startsWith('Bearer ')) provided = auth.slice(7).trim();
-  }
-  if (!provided) return false;
-  const a = Buffer.from(provided, 'utf8');
+function verifyTokenConstantTime(provided) {
+  if (!provided || typeof provided !== 'string') return false;
+  const a = Buffer.from(provided.trim(), 'utf8');
   const b = Buffer.from(MONITOR_TOKEN, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+function isAuthorized(req, urlObj, allowQuery = true) {
+  let provided = '';
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) provided = auth.slice(7).trim();
+  if (!provided && allowQuery) {
+    provided = urlObj.searchParams.get('token') || '';
+  }
+  return verifyTokenConstantTime(provided);
 }
 
 const httpServer = http.createServer((req, res) => {
@@ -856,12 +916,7 @@ httpServer.on('upgrade', (req, socket) => {
     socket.destroy();
     return;
   }
-  if (!isAuthorized(req, urlObj)) {
-    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
-  }
-  if (wsClients.size + sseClients.size >= MAX_CLIENTS) {
+  if (wsClients.size + sseClients.size >= MAX_CLIENTS || pendingWsAuth.size >= MAX_PENDING_AUTH) {
     socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -873,6 +928,9 @@ httpServer.on('upgrade', (req, socket) => {
     socket.destroy();
     return;
   }
+
+  // 支持 Authorization: Bearer（非浏览器客户端）；默认禁用 URL ?token=，推荐建连后首帧鉴权
+  const preAuthed = isAuthorized(req, urlObj, WS_ALLOW_QUERY_TOKEN);
 
   const accept = crypto
     .createHash('sha1')
@@ -887,31 +945,92 @@ httpServer.on('upgrade', (req, socket) => {
   );
   socket.setNoDelay(true);
 
-  const client = { socket, alive: true };
-  wsClients.add(client);
+  const client = { socket, alive: true, authed: false };
+  const frameState = { buf: Buffer.alloc(0) };
+  let authTimer = null;
 
-  // 连接建立立即下发服务器节点、24h 快照与首帧资源指标
-  sendWsText(client, JSON.stringify({ type: 'server_info', server: SERVER_NODE }));
-  sendWsText(client, JSON.stringify({ type: 'snapshot_24h', arcs: build24hSnapshot() }));
-  const initMetrics = sampleServerMetrics();
-  if (initMetrics) sendWsText(client, JSON.stringify({ type: 'server_metrics', metrics: initMetrics }));
-
-  // 最小帧解析：处理客户端 Close(0x8) / Ping(0x9) / Pong(0xA)
-  socket.on('data', (chunk) => {
-    if (chunk.length < 2) return;
-    const opcode = chunk[0] & 0x0f;
-    if (opcode === 0x8) {
-      socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
-      wsClients.delete(client);
-    } else if (opcode === 0x9) {
-      socket.write(encodeWsFrame(0xa, Buffer.alloc(0)));
-      client.alive = true;
-    } else if (opcode === 0xa) {
-      client.alive = true;
+  const rejectAuth = (reason = 'unauthorized') => {
+    if (authTimer) {
+      clearTimeout(authTimer);
+      authTimer = null;
     }
+    pendingWsAuth.delete(socket);
+    wsClients.delete(client);
+    if (!socket.destroyed && socket.writable) {
+      try {
+        socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify({ type: 'auth_error', message: reason }), 'utf8')));
+        socket.end(encodeWsCloseFrame(4001, reason));
+      } catch {
+        socket.destroy();
+      }
+    }
+  };
+
+  const completeAuth = () => {
+    if (client.authed) return;
+    if (authTimer) {
+      clearTimeout(authTimer);
+      authTimer = null;
+    }
+    pendingWsAuth.delete(socket);
+    if (wsClients.size + sseClients.size >= MAX_CLIENTS) {
+      rejectAuth('too_many_clients');
+      return;
+    }
+    client.authed = true;
+    wsClients.add(client);
+    sendWsText(client, JSON.stringify({ type: 'auth_ok' }));
+    sendWsText(client, JSON.stringify({ type: 'server_info', server: SERVER_NODE }));
+    sendWsText(client, JSON.stringify({ type: 'snapshot_24h', arcs: build24hSnapshot() }));
+    const initMetrics = sampleServerMetrics();
+    if (initMetrics) sendWsText(client, JSON.stringify({ type: 'server_metrics', metrics: initMetrics }));
+  };
+
+  if (preAuthed) {
+    completeAuth();
+  } else {
+    pendingWsAuth.add(socket);
+    authTimer = setTimeout(() => rejectAuth('auth_timeout'), WS_AUTH_TIMEOUT_MS);
+    authTimer.unref();
+  }
+
+  socket.on('data', (chunk) => {
+    frameState.buf = frameState.buf.length > 0 ? Buffer.concat([frameState.buf, chunk]) : chunk;
+    if (frameState.buf.length > 16384) {
+      rejectAuth('frame_too_large');
+      return;
+    }
+    consumeClientWsFrames(frameState, (opcode, payload) => {
+      if (opcode === 0x8) {
+        socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
+        pendingWsAuth.delete(socket);
+        wsClients.delete(client);
+      } else if (opcode === 0x9) {
+        if (!socket.destroyed && socket.writable) socket.write(encodeWsFrame(0xa, payload));
+        client.alive = true;
+      } else if (opcode === 0xa) {
+        client.alive = true;
+      } else if (opcode === 0x1 && !client.authed) {
+        try {
+          const msg = JSON.parse(payload.toString('utf8'));
+          if (msg && msg.type === 'auth' && verifyTokenConstantTime(msg.token)) {
+            completeAuth();
+            return;
+          }
+        } catch {
+          // 非法 JSON 视为鉴权失败
+        }
+        rejectAuth('invalid_token');
+      }
+    });
   });
 
   const cleanup = () => {
+    if (authTimer) {
+      clearTimeout(authTimer);
+      authTimer = null;
+    }
+    pendingWsAuth.delete(socket);
     wsClients.delete(client);
   };
   socket.on('close', cleanup);

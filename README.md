@@ -236,7 +236,8 @@ curl "http://127.0.0.1:18787/traffic-monitor/health?token=<YOUR_TOKEN>"
 
 | 变量名 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
-| `MONITOR_TOKEN` | **是** | — | 访问鉴权 Token（长度 `>= 16`，支持 `?token=` 或 `Authorization: Bearer` 常量时间比对） |
+| `MONITOR_TOKEN` | **是** | — | 访问鉴权 Token（长度 `>= 16`，WSS 采用建连后首帧 `{"type":"auth","token":"..."}` 常量时间校验，不在 URL 中传参；SSE / Health 支持 `Authorization: Bearer` 或 `?token=`） |
+| `WS_ALLOW_QUERY_TOKEN` | 否 | `0` | 默认 `0`（禁止 WebSocket 通过 URL `?token=` 传参，强制首帧消息或 Bearer 头鉴权） |
 | `UDP_HOST` / `UDP_PORT` | 否 | `127.0.0.1` / `5514` | Nginx UDP Syslog 监听地址与端口 |
 | `HTTP_HOST` / `HTTP_PORT` | 否 | `127.0.0.1` / `18787` | WS / SSE / Health 内部 HTTP 监听地址 |
 | `ROUTE_PREFIX` | 否 | `/traffic-monitor` | 接口路由前缀（对应 `{prefix}/ws`、`{prefix}/events`、`{prefix}/health`） |
@@ -256,6 +257,16 @@ curl "http://127.0.0.1:18787/traffic-monitor/health?token=<YOUR_TOKEN>"
 ## 自研后端接入协议规范（JSON）
 
 你也可以用 Go / Python / Rust 等任意语言替换 `origin-collector/server.mjs`，只需通过 WebSocket 或 SSE 推送以下 4 种 JSON 帧即可无缝驱动本前端：
+
+### 0. WebSocket 首帧鉴权握手（WSS 推荐模式，彻底不在 URL 暴露 Token）
+
+客户端建立 WSS 连接后，立即发送首帧 JSON：
+
+```json
+{ "type": "auth", "token": "<MONITOR_TOKEN>" }
+```
+
+服务端常量时间校验通过后返回 `{"type": "auth_ok"}` 并下发初始快照；5 秒内未鉴权或 Token 错误则返回 `{"type": "auth_error", "message": "invalid_token"}` 并以 Close Code `4001` 断开连接。
 
 ### 1. 服务器信息帧 (`server_info`，连接建立时推送)
 
@@ -355,7 +366,7 @@ curl "http://127.0.0.1:18787/traffic-monitor/health?token=<YOUR_TOKEN>"
 - **零磁盘写入**：Nginx 走 UDP Syslog 内存发包，采集服务纯内存滚动分桶（上限 24 小时 × 400 地理桶 + 4,096 条 IP 缓存），绝不产生撑爆磁盘的日志文件。
 - **按需零开销遥测**：`/proc/*` 资源采集仅在至少有 1 个大屏连接时每 2 秒执行一次，无人打开网页时自动休眠（0 CPU 开销）。
 - **严格 XSS 防护**：前端所有动态展示的 IP、路径、城市、UA 均使用 `textContent` 构建 DOM，彻底杜绝恶意 User-Agent 或 URI 触发大屏 XSS。
-- **最小暴露面**：采集进程仅监听 `127.0.0.1`，通过现有 Nginx 443 HTTPS/WSS 出口统一鉴权，无需在安全组放行任何新端口。
+- **最小暴露面与零 URL 令牌**：采集进程仅监听 `127.0.0.1`，通过现有 Nginx 443 HTTPS/WSS 出口统一反代，且 WSS 采用**建连后首帧消息鉴权**（不在 URL 拼接 `?token=`），避免令牌残留在 CDN、代理或浏览器 URL 记录中。
 
 ---
 

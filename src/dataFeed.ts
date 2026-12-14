@@ -110,6 +110,7 @@ export class TrafficFeedController {
   private es: EventSource | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private authFailed = false;
 
   constructor(config: FeedConfig, callbacks: FeedCallbacks) {
     this.config = config;
@@ -373,6 +374,18 @@ export class TrafficFeedController {
   private handleIncomingPayload(raw: string): void {
     try {
       const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.type === 'auth_ok') {
+        this.reconnectAttempt = 0;
+        this.authFailed = false;
+        this.callbacks.onStatusChange('connected', `WebSocket 已安全鉴权: ${this.config.endpoint}`);
+        return;
+      }
+      if (msg.type === 'auth_error') {
+        this.authFailed = true;
+        this.callbacks.onStatusChange('error', 'WebSocket 鉴权失败：请检查 Token 是否正确');
+        this.ws?.close();
+        return;
+      }
       if (msg.type === 'server_info' && msg.server) {
         this.callbacks.onServerInfo?.(msg.server as ServerNode);
         return;
@@ -423,25 +436,36 @@ export class TrafficFeedController {
   private connectWebSocket(): void {
     const endpoint = this.config.endpoint.trim();
     if (!endpoint) {
-      this.callbacks.onStatusChange('error', '请先填写 WebSocket 地址（例如 ws://127.0.0.1:8787/ws）');
+      this.callbacks.onStatusChange('error', '请先填写 WebSocket 地址（例如 wss://monitor.example.com/traffic-monitor/ws）');
       return;
     }
-    const url = this.config.token
-      ? `${endpoint}${endpoint.includes('?') ? '&' : '?'}token=${encodeURIComponent(this.config.token)}`
-      : endpoint;
+    this.authFailed = false;
     this.callbacks.onStatusChange('connecting', `正在连接 WebSocket: ${endpoint}`);
     try {
-      const ws = new WebSocket(url);
+      // 不在 URL 中携带 ?token=，建连后通过加密信道发送首帧鉴权消息
+      const ws = new WebSocket(endpoint);
       this.ws = ws;
       ws.onopen = () => {
-        this.reconnectAttempt = 0;
-        this.callbacks.onStatusChange('connected', `WebSocket 已连接: ${endpoint}`);
+        if (this.config.token) {
+          this.callbacks.onStatusChange('connecting', `WebSocket 已建连，正在首帧鉴权...`);
+          ws.send(JSON.stringify({ type: 'auth', token: this.config.token }));
+        } else {
+          this.reconnectAttempt = 0;
+          this.callbacks.onStatusChange('connected', `WebSocket 已连接: ${endpoint}`);
+        }
       };
       ws.onmessage = (ev) => this.handleIncomingPayload(String(ev.data));
       ws.onerror = () => {
-        this.callbacks.onStatusChange('error', `WebSocket 连接异常，准备自动重连...`);
+        if (!this.authFailed) {
+          this.callbacks.onStatusChange('error', `WebSocket 连接异常，准备自动重连...`);
+        }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
+        if (ev.code === 4001 || this.authFailed) {
+          this.authFailed = true;
+          this.callbacks.onStatusChange('error', 'WebSocket 鉴权失败（4001）：请检查 Token 是否正确');
+          return;
+        }
         this.scheduleReconnect();
       };
     } catch (err) {
