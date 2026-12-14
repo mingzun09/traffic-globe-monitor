@@ -1,4 +1,4 @@
-import { dict, t } from './i18n';
+import { dict, getLocale, t, type LocaleCode } from './i18n';
 
 export type ThreatLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
 
@@ -265,41 +265,208 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-/** 格式化为完整本地日期时间：YYYY-MM-DD HH:mm:ss */
-export function formatDateTime(tsMs: number): string {
-  const d = new Date(tsMs);
-  if (Number.isNaN(d.getTime())) return '--';
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+/** 读取浏览器暴露的操作系统 IANA 时区（如 Asia/Shanghai、Asia/Tokyo、America/New_York） */
+export function detectSystemTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && typeof tz === 'string') return tz;
+  } catch {
+    // ignore
+  }
+  return 'UTC';
 }
 
-/** 格式化为时分秒：HH:mm:ss */
-export function formatTimeOnly(tsMs: number): string {
-  const d = new Date(tsMs);
-  if (Number.isNaN(d.getTime())) return '--:--:--';
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+let cachedTzName = '';
+let cachedTzFormatter: Intl.DateTimeFormat | null = null;
+
+function getSystemPartsFormatter(): { tz: string; fmt: Intl.DateTimeFormat } {
+  const tz = detectSystemTimeZone();
+  if (tz !== cachedTzName || !cachedTzFormatter) {
+    cachedTzName = tz;
+    cachedTzFormatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'shortOffset',
+    });
+  }
+  return { tz, fmt: cachedTzFormatter };
 }
 
-/** 返回顶部实时时钟所需的多语言日期、时间与本地时区偏移 */
-export function formatHudClock(tsMs: number): { dateText: string; timeText: string; iso: string } {
+const EN_WEEKDAY_IDX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function extractTzDateParts(tsMs: number): {
+  yyyy: string;
+  mm: string;
+  dd: string;
+  hh: string;
+  mi: string;
+  ss: string;
+  wkIdx: number;
+  offsetLabel: string;
+  tz: string;
+} | null {
   const d = new Date(tsMs);
-  const yyyy = d.getFullYear();
-  const mm = pad2(d.getMonth() + 1);
-  const dd = pad2(d.getDate());
-  const wk = dict().weekdays[d.getDay()];
-  const hh = pad2(d.getHours());
-  const mi = pad2(d.getMinutes());
-  const ss = pad2(d.getSeconds());
-  const offsetMin = -d.getTimezoneOffset();
-  const sign = offsetMin >= 0 ? '+' : '-';
-  const absMin = Math.abs(offsetMin);
-  const offH = Math.floor(absMin / 60);
-  const offM = absMin % 60;
-  const tz = offM === 0 ? `UTC${sign}${offH}` : `UTC${sign}${offH}:${pad2(offM)}`;
+  if (Number.isNaN(d.getTime())) return null;
+  const { tz, fmt } = getSystemPartsFormatter();
+  const parts = fmt.formatToParts(d);
+  let yyyy = '';
+  let mm = '';
+  let dd = '';
+  let hh = '';
+  let mi = '';
+  let ss = '';
+  let wkShort = '';
+  let tzOffset = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    switch (p.type) {
+      case 'year':
+        yyyy = p.value;
+        break;
+      case 'month':
+        mm = p.value;
+        break;
+      case 'day':
+        dd = p.value;
+        break;
+      case 'hour':
+        hh = p.value === '24' ? '00' : p.value;
+        break;
+      case 'minute':
+        mi = p.value;
+        break;
+      case 'second':
+        ss = p.value;
+        break;
+      case 'weekday':
+        wkShort = p.value;
+        break;
+      case 'timeZoneName':
+        tzOffset = p.value.replace('GMT', 'UTC');
+        break;
+    }
+  }
+  if (!tzOffset || tzOffset === 'UTC') {
+    const offMin = -d.getTimezoneOffset();
+    const sign = offMin >= 0 ? '+' : '-';
+    const absM = Math.abs(offMin);
+    const oh = Math.floor(absM / 60);
+    const om = absM % 60;
+    tzOffset = om === 0 ? `UTC${sign}${oh}` : `UTC${sign}${oh}:${pad2(om)}`;
+  }
   return {
-    dateText: `${yyyy}-${mm}-${dd} ${wk} · ${tz}`,
-    timeText: `${hh}:${mi}:${ss}`,
+    yyyy,
+    mm,
+    dd,
+    hh,
+    mi,
+    ss,
+    wkIdx: EN_WEEKDAY_IDX[wkShort] ?? d.getDay(),
+    offsetLabel: tzOffset,
+    tz,
+  };
+}
+
+/** 按浏览器系统时区格式化完整日期时间：YYYY-MM-DD HH:mm:ss */
+export function formatDateTime(tsMs: number): string {
+  const p = extractTzDateParts(tsMs);
+  if (!p) return '--';
+  return `${p.yyyy}-${p.mm}-${p.dd} ${p.hh}:${p.mi}:${p.ss}`;
+}
+
+/** 按浏览器系统时区格式化时分秒：HH:mm:ss */
+export function formatTimeOnly(tsMs: number): string {
+  const p = extractTzDateParts(tsMs);
+  if (!p) return '--:--:--';
+  return `${p.hh}:${p.mi}:${p.ss}`;
+}
+
+/** 返回顶部实时时钟所需的多语言日期、时间与系统 IANA 时区标识 */
+export function formatHudClock(tsMs: number): { dateText: string; timeText: string; tzFull: string; iso: string } {
+  const d = new Date(tsMs);
+  const p = extractTzDateParts(tsMs);
+  if (!p) {
+    return { dateText: '----/--/--', timeText: '--:--:--', tzFull: 'UTC', iso: '' };
+  }
+  const wk = dict().weekdays[p.wkIdx];
+  const shortZone = p.tz.includes('/') ? p.tz.split('/').pop()!.replace(/_/g, ' ') : p.tz;
+  return {
+    dateText: `${p.yyyy}-${p.mm}-${p.dd} ${wk} · ${p.offsetLabel}`,
+    timeText: `${p.hh}:${p.mi}:${p.ss}`,
+    tzFull: `${p.tz} (${p.offsetLabel} · ${shortZone})`,
     iso: d.toISOString(),
   };
+}
+
+/** 按用户浏览器的系统时区与语言，自动匹配最贴近用户所在区域的演示预览源站节点 */
+export function resolvePreviewServerByEnv(tz = detectSystemTimeZone(), locale: LocaleCode = getLocale()): ServerNode {
+  const z = tz.toLowerCase();
+  const label = t('serverDefaultLabel');
+
+  if (z.includes('tokyo') || (z === 'utc' && locale === 'ja')) {
+    return { ip: '203.0.113.81', label, city: 'Tokyo', country: 'JP', lat: 35.6762, lon: 139.6503 };
+  }
+  if (z.includes('taipei')) {
+    return { ip: '203.0.113.88', label, city: 'Taipei', country: 'TW', lat: 25.033, lon: 121.5654 };
+  }
+  if (z.includes('hong_kong') || z.includes('macau')) {
+    return { ip: '203.0.113.10', label, city: 'Hong Kong', country: 'HK', lat: 22.3193, lon: 114.1694 };
+  }
+  if (z.includes('shanghai') || z.includes('chongqing') || z.includes('harbin') || z.includes('urumqi') || z.includes('beijing')) {
+    if (locale === 'zh-TW') {
+      return { ip: '203.0.113.88', label, city: 'Taipei', country: 'TW', lat: 25.033, lon: 121.5654 };
+    }
+    return { ip: '203.0.113.28', label, city: 'Shanghai', country: 'CN', lat: 31.2304, lon: 121.4737 };
+  }
+  if (z.includes('seoul')) {
+    return { ip: '203.0.113.82', label, city: 'Seoul', country: 'KR', lat: 37.5665, lon: 126.978 };
+  }
+  if (z.includes('singapore') || z.includes('kuala_lumpur') || z.includes('bangkok') || z.includes('jakarta') || z.includes('manila')) {
+    return { ip: '203.0.113.65', label, city: 'Singapore', country: 'SG', lat: 1.3521, lon: 103.8198 };
+  }
+  if (z.startsWith('australia/') || z.includes('auckland')) {
+    return { ip: '203.0.113.61', label, city: 'Sydney', country: 'AU', lat: -33.8688, lon: 151.2093 };
+  }
+  if (z.includes('london') || z.includes('dublin') || z.includes('lisbon')) {
+    return { ip: '203.0.113.44', label, city: 'London', country: 'GB', lat: 51.5074, lon: -0.1278 };
+  }
+  if (z.startsWith('europe/')) {
+    return { ip: '203.0.113.49', label, city: 'Frankfurt', country: 'DE', lat: 50.1109, lon: 8.6821 };
+  }
+  if (z.includes('los_angeles') || z.includes('vancouver') || z.includes('phoenix') || z.includes('denver') || z.includes('tijuana')) {
+    return { ip: '203.0.113.19', label, city: 'Seattle', country: 'US', lat: 47.6062, lon: -122.3321 };
+  }
+  if (z.includes('sao_paulo') || z.includes('buenos_aires') || z.includes('santiago')) {
+    return { ip: '203.0.113.55', label, city: 'Sao Paulo', country: 'BR', lat: -23.5505, lon: -46.6333 };
+  }
+  if (z.startsWith('america/')) {
+    return { ip: '203.0.113.21', label, city: 'New York', country: 'US', lat: 40.7128, lon: -74.006 };
+  }
+  if (locale === 'ja') {
+    return { ip: '203.0.113.81', label, city: 'Tokyo', country: 'JP', lat: 35.6762, lon: 139.6503 };
+  }
+  if (locale === 'zh-CN') {
+    return { ip: '203.0.113.28', label, city: 'Shanghai', country: 'CN', lat: 31.2304, lon: 121.4737 };
+  }
+  if (locale === 'zh-TW') {
+    return { ip: '203.0.113.88', label, city: 'Taipei', country: 'TW', lat: 25.033, lon: 121.5654 };
+  }
+  return { ...DEFAULT_SERVER, label };
 }
 
 export const DEFAULT_SERVER: ServerNode = {

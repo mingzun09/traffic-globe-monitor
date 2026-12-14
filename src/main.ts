@@ -1,7 +1,15 @@
 import './styles.css';
 import { TrafficFeedController, type FeedStatusKind } from './dataFeed';
 import { GlobeEngine, type HoverInfo } from './globeEngine';
-import { applyStaticDomI18n, getLocale, localizeCity, onLocaleChange, setLocale, t, type LocaleCode } from './i18n';
+import {
+  applyStaticDomI18n,
+  getLocalePreference,
+  localizeCity,
+  onLocaleChange,
+  setLocalePreference,
+  t,
+  type LocalePreference,
+} from './i18n';
 import { ThreatDetector } from './threatDetector';
 import {
   classifyTrafficTier,
@@ -16,6 +24,7 @@ import {
   formatTimeOnly,
   getTierLabel,
   getTierRange,
+  resolvePreviewServerByEnv,
   TRAFFIC_TIERS,
   type Aggregate24hArc,
   type FeedConfig,
@@ -34,33 +43,40 @@ if (!('switch' in HTMLInputElement.prototype)) {
 }
 
 const STORAGE_KEY_SERVER = 'tgm_globe_server_v1';
+const STORAGE_KEY_SERVER_CUSTOM = 'tgm_globe_server_custom_v1';
 const STORAGE_KEY_FEED = 'tgm_globe_feed_v1';
+
+function hasCustomServerSaved(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY_SERVER_CUSTOM) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function loadServerConfig(): ServerNode {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_SERVER);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ServerNode>;
-      if (parsed.ip && typeof parsed.lat === 'number' && typeof parsed.lon === 'number') {
-        return {
-          ip: parsed.ip,
-          label: parsed.label || t('serverDefaultLabel'),
-          city: parsed.city || t('serverDefaultCity'),
-          country: parsed.country || 'HK',
-          lat: parsed.lat,
-          lon: parsed.lon,
-          cfEdgeEnabled: parsed.cfEdgeEnabled,
-        };
+    if (hasCustomServerSaved()) {
+      const raw = localStorage.getItem(STORAGE_KEY_SERVER);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ServerNode>;
+        if (parsed.ip && typeof parsed.lat === 'number' && typeof parsed.lon === 'number') {
+          return {
+            ip: parsed.ip,
+            label: parsed.label || t('serverDefaultLabel'),
+            city: parsed.city || t('serverDefaultCity'),
+            country: parsed.country || 'HK',
+            lat: parsed.lat,
+            lon: parsed.lon,
+            cfEdgeEnabled: parsed.cfEdgeEnabled,
+          };
+        }
       }
     }
   } catch {
     // ignore
   }
-  return {
-    ...DEFAULT_SERVER,
-    label: t('serverDefaultLabel'),
-    city: t('serverDefaultCity'),
-  };
+  return resolvePreviewServerByEnv();
 }
 
 function loadFeedConfig(): FeedConfig {
@@ -183,7 +199,7 @@ function main(): void {
   const cfgFeedEndpoint = document.getElementById('cfg-feed-endpoint') as HTMLInputElement;
   const cfgFeedToken = document.getElementById('cfg-feed-token') as HTMLInputElement;
 
-  langSelect.value = getLocale();
+  langSelect.value = getLocalePreference();
 
   let serverNode = loadServerConfig();
   let feedConfig = loadFeedConfig();
@@ -191,6 +207,7 @@ function main(): void {
   let feedPaused = false;
   let currentStatusKind: FeedStatusKind = 'sim';
   let lastMetricsSnapshot: ServerMetrics | null = null;
+  const deferredFeedRows: TrafficEvent[] = [];
 
   interface IpBurstRecord {
     ip: string;
@@ -229,18 +246,18 @@ function main(): void {
     const sec = Math.floor(nowMs / 1000);
     if (!force && sec === lastClockSec) return;
     lastClockSec = sec;
-    const { dateText, timeText, iso } = formatHudClock(nowMs);
+    const { dateText, timeText, tzFull, iso } = formatHudClock(nowMs);
     hudClockDate.textContent = dateText;
+    hudClockDate.title = tzFull;
     hudClockTime.textContent = timeText;
+    hudClockTime.title = tzFull;
     hudClockTime.dateTime = iso;
   }
   syncHudClock(Date.now(), true);
 
   function syncServerLabels(): void {
-    const dispLabel =
-      serverNode.ip === DEFAULT_SERVER.ip && (serverNode.label === 'Origin' || serverNode.label === '服务器' || serverNode.label === '伺服器' || serverNode.label === 'サーバー')
-        ? t('serverDefaultLabel')
-        : serverNode.label || t('serverDefaultLabel');
+    const isPreviewDefault = feedConfig.mode === 'sim' && !hasCustomServerSaved();
+    const dispLabel = isPreviewDefault ? t('serverDefaultLabel') : serverNode.label || t('serverDefaultLabel');
     const dispCity = localizeCity(serverNode.city || 'Hong Kong');
     serverLabelName.textContent = dispLabel;
     serverLabelIp.textContent = serverNode.ip;
@@ -359,7 +376,22 @@ function main(): void {
   }
 
   const detector = new ThreatDetector();
-  const globe = new GlobeEngine(globeStage, serverNode, serverLabelEl, renderHoverTooltip);
+  const globe = new GlobeEngine(globeStage, serverNode, serverLabelEl, renderHoverTooltip, (dragging) => {
+    appEl.classList.toggle('is-dragging', dragging);
+    if (!dragging && deferredFeedRows.length > 0 && !feedPaused) {
+      const nowMs = Date.now();
+      const frag = document.createDocumentFragment();
+      // 拖拽结束后一次性合并补齐暂缓的事件列表项，杜绝拖拽期间 DOM 重排
+      for (let i = 0; i < deferredFeedRows.length; i++) {
+        frag.append(createFeedRow(deferredFeedRows[i], nowMs));
+      }
+      deferredFeedRows.length = 0;
+      feedList.prepend(frag);
+      while (feedList.children.length > 55) {
+        feedList.lastElementChild?.remove();
+      }
+    }
+  });
   syncServerLabels();
 
   function advanceByteBuckets(nowSec: number): void {
@@ -663,6 +695,11 @@ function main(): void {
     if (recentEvents.length > 160) recentEvents.length = 160;
 
     if (!feedPaused && passesFilter(ev)) {
+      if (globe.isInteracting()) {
+        deferredFeedRows.unshift(ev);
+        if (deferredFeedRows.length > 25) deferredFeedRows.length = 25;
+        return;
+      }
       const row = createFeedRow(ev, Date.now());
       feedList.prepend(row);
       while (feedList.children.length > 55) {
@@ -722,6 +759,7 @@ function main(): void {
       serverNode = srv;
       try {
         localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
+        localStorage.setItem(STORAGE_KEY_SERVER_CUSTOM, '1');
       } catch {
         // ignore
       }
@@ -835,6 +873,9 @@ function main(): void {
     syncHudClock(nowMs);
     advanceByteBuckets(Math.floor(nowMs / 1000));
 
+    // 用户正在高频拖拽/缩放 3D 地球时，暂缓侧栏大块 DOM 销毁重建与 2D Canvas 重绘，保障 120Hz 满帧丝滑旋转
+    if (globe.isInteracting()) return;
+
     kpiLiveArcs.textContent = String(globe.getLiveArcCount());
 
     let recent5sBytes = 0;
@@ -884,12 +925,16 @@ function main(): void {
 
   const uiTimer = window.setInterval(() => refreshPeriodicUI(Date.now()), 500);
 
-  // 语言切换实时重绘全部文本与动态数据列表
+  // 语言切换实时重绘全部文本与动态数据列表（支持 auto 跟随浏览器系统语言）
   langSelect.addEventListener('change', () => {
-    setLocale(langSelect.value as LocaleCode);
+    setLocalePreference(langSelect.value as LocalePreference);
   });
 
   onLocaleChange(() => {
+    if (feedConfig.mode === 'sim' && !hasCustomServerSaved()) {
+      serverNode = resolvePreviewServerByEnv();
+      globe.updateServerNode(serverNode);
+    }
     renderTierLegend();
     syncHudClock(Date.now(), true);
     syncServerLabels();
@@ -1004,6 +1049,7 @@ function main(): void {
 
     localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
     localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
+    localStorage.setItem(STORAGE_KEY_SERVER_CUSTOM, '1');
 
     syncServerLabels();
     globe.updateServerNode(serverNode);
@@ -1067,36 +1113,54 @@ function main(): void {
     });
   });
 
+  let resettingToAutoPreview = false;
+  [cfgServerLabel, cfgServerIp, cfgServerCity, cfgServerLat, cfgServerLon].forEach((inp) => {
+    inp.addEventListener('input', () => {
+      resettingToAutoPreview = false;
+    });
+  });
+
   btnResetDefault.addEventListener('click', () => {
-    cfgServerLabel.value = t('serverDefaultLabel');
-    cfgServerIp.value = DEFAULT_SERVER.ip;
-    cfgServerCity.value = t('serverDefaultCity');
-    cfgServerLat.value = String(DEFAULT_SERVER.lat);
-    cfgServerLon.value = String(DEFAULT_SERVER.lon);
+    const autoSrv = resolvePreviewServerByEnv();
+    cfgServerLabel.value = autoSrv.label;
+    cfgServerIp.value = autoSrv.ip;
+    cfgServerCity.value = localizeCity(autoSrv.city);
+    cfgServerLat.value = String(autoSrv.lat);
+    cfgServerLon.value = String(autoSrv.lon);
     cfgFeedMode.value = 'sim';
+    resettingToAutoPreview = true;
   });
 
   configForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const lat = Number(cfgServerLat.value);
     const lon = Number(cfgServerLon.value);
-    serverNode = {
-      label: cfgServerLabel.value.trim() || t('serverDefaultLabel'),
-      ip: cfgServerIp.value.trim() || DEFAULT_SERVER.ip,
-      city: cfgServerCity.value.trim() || t('serverDefaultCity'),
-      country: serverNode.country || 'HK',
-      lat: Number.isFinite(lat) ? Math.max(-90, Math.min(90, lat)) : DEFAULT_SERVER.lat,
-      lon: Number.isFinite(lon) ? Math.max(-180, Math.min(180, lon)) : DEFAULT_SERVER.lon,
-    };
+    const nextMode = cfgFeedMode.value as FeedConfig['mode'];
+    if (resettingToAutoPreview && nextMode === 'sim') {
+      serverNode = resolvePreviewServerByEnv();
+      localStorage.removeItem(STORAGE_KEY_SERVER_CUSTOM);
+      localStorage.removeItem(STORAGE_KEY_SERVER);
+    } else {
+      serverNode = {
+        label: cfgServerLabel.value.trim() || t('serverDefaultLabel'),
+        ip: cfgServerIp.value.trim() || DEFAULT_SERVER.ip,
+        city: cfgServerCity.value.trim() || t('serverDefaultCity'),
+        country: serverNode.country || 'HK',
+        lat: Number.isFinite(lat) ? Math.max(-90, Math.min(90, lat)) : DEFAULT_SERVER.lat,
+        lon: Number.isFinite(lon) ? Math.max(-180, Math.min(180, lon)) : DEFAULT_SERVER.lon,
+      };
+      localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
+      localStorage.setItem(STORAGE_KEY_SERVER_CUSTOM, '1');
+    }
+    resettingToAutoPreview = false;
 
     feedConfig = {
       ...feedConfig,
-      mode: cfgFeedMode.value as FeedConfig['mode'],
+      mode: nextMode,
       endpoint: cfgFeedEndpoint.value.trim(),
       token: cfgFeedToken.value.trim(),
     };
 
-    localStorage.setItem(STORAGE_KEY_SERVER, JSON.stringify(serverNode));
     localStorage.setItem(STORAGE_KEY_FEED, JSON.stringify(feedConfig));
 
     syncServerLabels();

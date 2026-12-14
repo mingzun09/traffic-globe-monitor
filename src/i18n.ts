@@ -1,4 +1,5 @@
 export type LocaleCode = 'zh-CN' | 'zh-TW' | 'en' | 'ja';
+export type LocalePreference = 'auto' | LocaleCode;
 
 export const SUPPORTED_LOCALES: ReadonlyArray<{ code: LocaleCode; label: string }> = [
   { code: 'zh-CN', label: '简体中文' },
@@ -7,7 +8,7 @@ export const SUPPORTED_LOCALES: ReadonlyArray<{ code: LocaleCode; label: string 
   { code: 'ja', label: '日本語' },
 ];
 
-const STORAGE_KEY_LANG = 'tgm_lang_v1';
+const STORAGE_KEY_LANG_PREF = 'tgm_lang_pref_v2';
 
 export interface I18nDict {
   pageTitle: string;
@@ -48,6 +49,7 @@ export interface I18nDict {
   btnMinimalViewTitle: string;
   btnConnectConfig: string;
   langSelectAria: string;
+  langAutoOption: string;
   // Left panel: Server Telemetry
   secTelemetry: string;
   lblCpu: string;
@@ -225,6 +227,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnMinimalViewTitle: '隐藏侧边面板，仅保留全屏 3D 地球与顶栏',
     btnConnectConfig: '接入配置',
     langSelectAria: '切换界面语言',
+    langAutoOption: '自动 (跟随浏览器)',
     secTelemetry: '服务器实时状态',
     lblCpu: '处理器 CPU',
     lblMem: '物理内存',
@@ -389,6 +392,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnMinimalViewTitle: '隱藏側邊面板，僅保留全螢幕 3D 地球與頂欄',
     btnConnectConfig: '接入設定',
     langSelectAria: '切換介面語言',
+    langAutoOption: '自動 (跟隨瀏覽器)',
     secTelemetry: '伺服器即時狀態',
     lblCpu: '處理器 CPU',
     lblMem: '實體記憶體',
@@ -553,6 +557,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnMinimalViewTitle: 'Toggle minimal view (hide side panels)',
     btnConnectConfig: 'Connect',
     langSelectAria: 'Select display language',
+    langAutoOption: 'Auto (Browser)',
     secTelemetry: 'Server Telemetry',
     lblCpu: 'CPU Usage',
     lblMem: 'Memory',
@@ -717,6 +722,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnMinimalViewTitle: '左右パネルを隠して3D地球儀のみ表示',
     btnConnectConfig: '接続設定',
     langSelectAria: '表示言語の切り替え',
+    langAutoOption: '自動 (ブラウザ)',
     secTelemetry: 'サーバーリソース状態',
     lblCpu: 'CPU 使用率',
     lblMem: 'メモリ',
@@ -876,43 +882,87 @@ const CITY_TRANSLATIONS: Record<string, Record<LocaleCode, string>> = {
   Sydney: { 'zh-CN': '悉尼', 'zh-TW': '雪梨', en: 'Sydney', ja: 'シドニー' },
   'Sao Paulo': { 'zh-CN': '圣保罗', 'zh-TW': '聖保羅', en: 'São Paulo', ja: 'サンパウロ' },
   'Hong Kong': { 'zh-CN': '香港', 'zh-TW': '香港', en: 'Hong Kong', ja: '香港' },
+  'New York': { 'zh-CN': '纽约', 'zh-TW': '紐約', en: 'New York', ja: 'ニューヨーク' },
 };
 
-function detectInitialLocale(): LocaleCode {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY_LANG) as LocaleCode | null;
-    if (saved && saved in DICTS) return saved;
-  } catch {
-    // ignore
-  }
-  const nav = (typeof navigator !== 'undefined' ? navigator.language : 'zh-CN').toLowerCase();
-  if (nav.startsWith('zh-tw') || nav.startsWith('zh-hk') || nav.startsWith('zh-mo') || nav.includes('hant')) {
+function matchBrowserLocaleTag(tag: string): LocaleCode | null {
+  const low = tag.toLowerCase();
+  if (low.startsWith('zh-tw') || low.startsWith('zh-hk') || low.startsWith('zh-mo') || low.includes('hant')) {
     return 'zh-TW';
   }
-  if (nav.startsWith('zh')) return 'zh-CN';
-  if (nav.startsWith('ja')) return 'ja';
+  if (low.startsWith('zh')) return 'zh-CN';
+  if (low.startsWith('ja')) return 'ja';
+  if (low.startsWith('en')) return 'en';
+  return null;
+}
+
+export function resolveSystemLocale(): LocaleCode {
+  if (typeof navigator !== 'undefined') {
+    const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : [navigator.language || 'en'];
+    for (const tag of candidates) {
+      if (!tag) continue;
+      const matched = matchBrowserLocaleTag(tag);
+      if (matched) return matched;
+    }
+  }
   return 'en';
 }
 
-let currentLocale: LocaleCode = detectInitialLocale();
+function loadLocalePreference(): LocalePreference {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_LANG_PREF) as LocalePreference | null;
+    if (saved === 'auto' || (saved && saved in DICTS)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'auto';
+}
+
+let currentPreference: LocalePreference = loadLocalePreference();
+let currentLocale: LocaleCode = currentPreference === 'auto' ? resolveSystemLocale() : currentPreference;
 const listeners = new Set<(locale: LocaleCode) => void>();
 
 export function getLocale(): LocaleCode {
   return currentLocale;
 }
 
-export function setLocale(next: LocaleCode): void {
-  if (!(next in DICTS)) return;
-  currentLocale = next;
+export function getLocalePreference(): LocalePreference {
+  return currentPreference;
+}
+
+export function setLocalePreference(pref: LocalePreference): void {
+  if (pref !== 'auto' && !(pref in DICTS)) return;
+  currentPreference = pref;
   try {
-    localStorage.setItem(STORAGE_KEY_LANG, next);
+    localStorage.setItem(STORAGE_KEY_LANG_PREF, pref);
   } catch {
     // ignore
   }
-  document.documentElement.lang = next;
-  document.title = DICTS[next].pageTitle;
+  const resolved = pref === 'auto' ? resolveSystemLocale() : pref;
+  currentLocale = resolved;
+  document.documentElement.lang = resolved;
+  document.title = DICTS[resolved].pageTitle;
   applyStaticDomI18n();
-  for (const fn of listeners) fn(next);
+  for (const fn of listeners) fn(resolved);
+}
+
+export function setLocale(next: LocaleCode): void {
+  setLocalePreference(next);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('languagechange', () => {
+    if (currentPreference === 'auto') {
+      const next = resolveSystemLocale();
+      if (next !== currentLocale) {
+        currentLocale = next;
+        applyStaticDomI18n();
+        for (const fn of listeners) fn(next);
+      }
+    }
+  });
 }
 
 export function onLocaleChange(fn: (locale: LocaleCode) => void): () => void {

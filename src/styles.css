@@ -86,7 +86,7 @@ body {
   height: 100%;
 }
 
-/* 3D 投影源站标牌（精致毛玻璃胶囊，去除刺眼霓虹光晕） */
+/* 3D 投影源站标牌（高频每帧位移层：禁用 backdrop-filter 以消除拖拽时 GPU 背景重复采样掉帧） */
 .server-label {
   position: absolute;
   top: 0;
@@ -98,13 +98,12 @@ body {
   gap: 7px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(10, 15, 25, 0.86);
+  background: rgba(10, 15, 25, 0.93);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
   white-space: nowrap;
-  transition: opacity 0.2s ease;
-  will-change: transform;
+  contain: layout style paint;
+  will-change: transform, opacity;
 }
 
 .server-label__dot {
@@ -203,10 +202,12 @@ body {
   gap: 14px;
   padding: 8px 12px;
   border-radius: var(--radius-xl);
-  background: var(--surface-glass);
+  background: rgba(12, 16, 26, 0.85);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(10px);
+  transform: translateZ(0);
+  contain: layout style;
 }
 
 .brand-block {
@@ -516,13 +517,20 @@ select:focus-visible {
   transform: translateY(8px);
 }
 
+.noc-shell.is-dragging .hud-panel,
+.noc-shell.is-dragging .hud-footer {
+  pointer-events: none;
+}
+
 .panel-section {
   padding: 12px 13px;
   border-radius: var(--radius-xl);
-  background: var(--surface-glass);
+  background: rgba(12, 16, 26, 0.85);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(10px);
+  transform: translateZ(0);
+  contain: layout paint;
 }
 
 .section-header {
@@ -1515,11 +1523,11 @@ input[type='checkbox'][switch].switch-fallback:checked::after {
   gap: 12px;
   padding: 4px 12px;
   border-radius: 999px;
-  background: rgba(10, 14, 23, 0.72);
+  background: rgba(10, 14, 23, 0.86);
   border: 1px solid var(--border-hairline);
-  backdrop-filter: blur(12px);
   font-size: 10.5px;
   color: var(--text-muted);
+  contain: layout paint;
 }
 
 .hud-footer span {
