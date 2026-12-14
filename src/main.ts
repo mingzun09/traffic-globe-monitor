@@ -7,7 +7,10 @@ import {
   computeOneMinuteFade,
   DEFAULT_SERVER,
   formatBytes,
+  formatDateTime,
+  formatHudClock,
   formatRateBps,
+  formatTimeOnly,
   TRAFFIC_TIERS,
   type Aggregate24hArc,
   type FeedConfig,
@@ -102,6 +105,8 @@ function main(): void {
 
   const feedStatusText = document.getElementById('feed-status-text') as HTMLParagraphElement;
   const feedStatusPill = document.getElementById('feed-status-pill') as HTMLSpanElement;
+  const hudClockDate = document.getElementById('hud-clock-date') as HTMLSpanElement;
+  const hudClockTime = document.getElementById('hud-clock-time') as HTMLTimeElement;
   const kpiLiveArcs = document.getElementById('kpi-live-arcs') as HTMLElement;
   const kpiThroughput = document.getElementById('kpi-throughput') as HTMLElement;
   const kpiThreats1m = document.getElementById('kpi-threats-1m') as HTMLElement;
@@ -177,7 +182,19 @@ function main(): void {
   const bytesBuckets = new Array<number>(60).fill(0);
   const metricsHistory: Array<{ rx: number; tx: number; cpu: number }> = [];
   let lastBucketSec = Math.floor(Date.now() / 1000);
+  let lastClockSec = -1;
   let dirty24hRender = false;
+
+  function syncHudClock(nowMs: number): void {
+    const sec = Math.floor(nowMs / 1000);
+    if (sec === lastClockSec) return;
+    lastClockSec = sec;
+    const { dateText, timeText, iso } = formatHudClock(nowMs);
+    hudClockDate.textContent = dateText;
+    hudClockTime.textContent = timeText;
+    hudClockTime.dateTime = iso;
+  }
+  syncHudClock(Date.now());
 
   // 渲染流量大小着色图例
   for (const tier of Object.values(TRAFFIC_TIERS)) {
@@ -230,6 +247,8 @@ function main(): void {
       const remain = Math.max(0, 60 - (info.ageSec ?? 0));
       const srcLabel = ev.source === 'cloudflare_edge' ? 'Cloudflare 边缘拦截' : '源站 Nginx 实流';
       meta.append(
+        el('span', undefined, '时间'),
+        el('strong', undefined, formatDateTime(ev.ts)),
         el('span', undefined, '来源'),
         el('strong', undefined, srcLabel),
         el('span', undefined, '请求'),
@@ -252,6 +271,8 @@ function main(): void {
       );
       const meta = el('div', 'hover-tooltip__meta');
       meta.append(
+        el('span', undefined, '最近活跃'),
+        el('strong', undefined, formatDateTime(arc.lastSeenTs)),
         el('span', undefined, '累计流量'),
         el('strong', undefined, formatBytes(arc.totalBytes)),
         el('span', undefined, '请求 / 威胁'),
@@ -363,7 +384,16 @@ function main(): void {
       el('span', 'feed-item__bytes', formatBytes(ev.bytes)),
     );
 
-    li.append(top, mid);
+    const metaRow = el('div', 'feed-item__meta');
+    const timeEl = el('time', 'feed-item__time', formatDateTime(ev.ts));
+    const evDate = new Date(ev.ts);
+    if (!Number.isNaN(evDate.getTime())) {
+      timeEl.dateTime = evDate.toISOString();
+    }
+    timeEl.title = `发生时间: ${formatDateTime(ev.ts)}`;
+    metaRow.append(timeEl, el('span', 'feed-item__tier', tier.label));
+
+    li.append(top, mid, metaRow);
     if (ev.threatReason) {
       li.append(el('div', 'feed-item__reason', `⚠ ${ev.threatReason}`));
     }
@@ -433,6 +463,8 @@ function main(): void {
       totalBytes: number;
       rate429: number;
       spanSec: number;
+      firstTs: number;
+      lastTs: number;
       topPath: string;
       score: number;
     }> = [];
@@ -466,9 +498,11 @@ function main(): void {
           topPath = p;
         }
       }
-      const spanSec = Math.max(1, Math.round((rec.entries[rec.entries.length - 1].ts - rec.entries[0].ts) / 1000));
+      const firstTs = rec.entries[0].ts;
+      const lastTs = rec.entries[rec.entries.length - 1].ts;
+      const spanSec = Math.max(1, Math.round((lastTs - firstTs) / 1000));
       const score = totalBytes + reqCount * 350_000 + rate429 * 500_000;
-      candidates.push({ rec, reqCount, totalBytes, rate429, spanSec, topPath, score });
+      candidates.push({ rec, reqCount, totalBytes, rate429, spanSec, firstTs, lastTs, topPath, score });
     }
 
     candidates.sort((a, b) => b.score - a.score);
@@ -518,10 +552,22 @@ function main(): void {
         el('span', 'burst-item__stats', `${item.reqCount}包/${item.spanSec}s · ${formatBytes(item.totalBytes)}`),
       );
 
+      const row3 = el('div', 'burst-item__row3');
+      const burstTimeEl = el('time', 'burst-item__time', `最近 ${formatDateTime(item.lastTs)}`);
+      const lastDate = new Date(item.lastTs);
+      if (!Number.isNaN(lastDate.getTime())) {
+        burstTimeEl.dateTime = lastDate.toISOString();
+      }
+      burstTimeEl.title = `发包窗口: ${formatDateTime(item.firstTs)} ~ ${formatDateTime(item.lastTs)}`;
+      row3.append(burstTimeEl);
+      if (item.firstTs !== item.lastTs) {
+        row3.append(el('span', 'burst-item__window', `起 ${formatTimeOnly(item.firstTs)}`));
+      }
+
       const bar = el('div', 'burst-item__bar');
       bar.style.width = `${Math.max(12, Math.round((item.score / maxScore) * 100))}%`;
 
-      li.append(row1, row2, bar);
+      li.append(row1, row2, row3, bar);
       li.addEventListener('click', () => {
         globe.focusLatLon(item.rec.lat, item.rec.lon, 2.2);
       });
@@ -724,9 +770,10 @@ function main(): void {
     }
   }
 
-  // 每 500ms 刷新 KPI、威胁面板与列表每条记录的 1 分钟渐隐倒计时
+  // 每 500ms 刷新实时时钟、KPI、威胁面板与列表每条记录的 1 分钟渐隐倒计时
   const uiTimer = window.setInterval(() => {
     const nowMs = Date.now();
+    syncHudClock(nowMs);
     advanceByteBuckets(Math.floor(nowMs / 1000));
 
     kpiLiveArcs.textContent = String(globe.getLiveArcCount());

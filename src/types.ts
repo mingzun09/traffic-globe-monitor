@@ -194,6 +194,49 @@ export function formatRateBps(bps: number): string {
   return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
 }
 
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/** 格式化为完整本地日期时间：YYYY-MM-DD HH:mm:ss */
+export function formatDateTime(tsMs: number): string {
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return '--';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/** 格式化为时分秒：HH:mm:ss */
+export function formatTimeOnly(tsMs: number): string {
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return '--:--:--';
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/** 返回顶部实时时钟所需的结构化日期、时间与本地时区偏移 */
+export function formatHudClock(tsMs: number): { dateText: string; timeText: string; iso: string } {
+  const d = new Date(tsMs);
+  const yyyy = d.getFullYear();
+  const mm = pad2(d.getMonth() + 1);
+  const dd = pad2(d.getDate());
+  const wk = WEEKDAY_LABELS[d.getDay()];
+  const hh = pad2(d.getHours());
+  const mi = pad2(d.getMinutes());
+  const ss = pad2(d.getSeconds());
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const offH = Math.floor(absMin / 60);
+  const offM = absMin % 60;
+  const tz = offM === 0 ? `UTC${sign}${offH}` : `UTC${sign}${offH}:${pad2(offM)}`;
+  return {
+    dateText: `${yyyy}-${mm}-${dd} ${wk} · ${tz}`,
+    timeText: `${hh}:${mi}:${ss}`,
+    iso: d.toISOString(),
+  };
+}
+
 export const DEFAULT_SERVER: ServerNode = {
   ip: '203.0.113.10',
   label: '服务器',
