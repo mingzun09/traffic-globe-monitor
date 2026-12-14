@@ -53,6 +53,9 @@ type TrafficEvent struct {
 	City           string  `json:"city"`
 	Country        string  `json:"country"`
 	Bytes          int64   `json:"bytes"`
+	RxBytes        int64   `json:"rxBytes"`
+	TxBytes        int64   `json:"txBytes"`
+	Direction      string  `json:"direction"` // "inbound" | "outbound"
 	Method         string  `json:"method"`
 	Path           string  `json:"path"`
 	Status         int     `json:"status"`

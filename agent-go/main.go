@@ -474,14 +474,17 @@ func cmdServe(args []string) {
 				}
 			}
 
-			bodyBytes := anyToInt64(raw["bytes"])
-			reqBytes := anyToInt64(raw["req_bytes"])
-			bMax := bodyBytes
-			if reqBytes > bMax {
-				bMax = reqBytes
+			txBytes := anyToInt64(raw["bytes"])
+			rxBytes := anyToInt64(raw["req_bytes"])
+			if txBytes < 0 {
+				txBytes = 0
 			}
-			if bMax < 0 {
-				bMax = 0
+			if rxBytes < 0 {
+				rxBytes = 0
+			}
+			bMax := txBytes
+			if rxBytes > bMax {
+				bMax = rxBytes
 			}
 
 			status := int(anyToInt64(raw["status"]))
@@ -509,6 +512,11 @@ func cmdServe(args []string) {
 			)
 			tLevel, tCat, tReason := threats.Classify(ip, path, status, ua, nowMs)
 
+			direction := "outbound"
+			if tLevel == "high" || tLevel == "critical" || rxBytes > txBytes {
+				direction = "inbound"
+			}
+
 			ev := TrafficEvent{
 				ID:             fmt.Sprintf("orig-%d", seq.Add(1)),
 				Ts:             nowMs,
@@ -518,6 +526,9 @@ func cmdServe(args []string) {
 				City:           resolved.City,
 				Country:        resolved.Country,
 				Bytes:          bMax,
+				RxBytes:        rxBytes,
+				TxBytes:        txBytes,
+				Direction:      direction,
 				Method:         method,
 				Path:           path,
 				Status:         status,

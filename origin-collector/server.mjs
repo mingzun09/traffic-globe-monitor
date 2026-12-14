@@ -504,15 +504,16 @@ udpServer.on('message', (msg) => {
   if (path.startsWith(`${ROUTE_PREFIX}/`)) return; // 防监控连接自循环
 
   const nowMs = raw.ts ? Math.round(Number(raw.ts) * 1000) : Date.now();
-  const bodyBytes = Math.max(0, Number(raw.bytes || 0));
-  const reqBytes = Math.max(0, Number(raw.req_bytes || 0));
-  const bytes = Math.max(bodyBytes, reqBytes);
+  const txBytes = Math.max(0, Number(raw.bytes || 0));
+  const rxBytes = Math.max(0, Number(raw.req_bytes || 0));
+  const bytes = Math.max(txBytes, rxBytes);
   const status = Number(raw.status || 200);
   const method = String(raw.method || 'GET').slice(0, 12);
   const ua = String(raw.ua || '').slice(0, 200);
 
   const geo = resolveGeo(ip, raw.lat, raw.lon, raw.city, raw.country);
   const threat = classifyEventThreat(ip, path, status, ua, nowMs);
+  const direction = threat.threatLevel === 'high' || threat.threatLevel === 'critical' || rxBytes > txBytes ? 'inbound' : 'outbound';
 
   const ev = {
     id: `orig-${seq++}`,
@@ -523,6 +524,9 @@ udpServer.on('message', (msg) => {
     city: geo.city,
     country: geo.country,
     bytes,
+    rxBytes,
+    txBytes,
+    direction,
     method,
     path: path.slice(0, 180),
     status,
@@ -644,6 +648,9 @@ async function pollCloudflareEdgeEvents(isBackfill = false) {
         city: geo.city,
         country: geo.country,
         bytes: 4096,
+        rxBytes: 4096,
+        txBytes: 0,
+        direction: 'inbound',
         method: String(item.clientRequestHTTPMethodName || 'GET').slice(0, 12),
         path,
         status: isBlock ? 403 : 429,

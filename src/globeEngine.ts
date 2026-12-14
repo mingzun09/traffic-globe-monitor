@@ -3,14 +3,20 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createEarthTextures } from './globeTexture';
 import {
   classify24hTier,
-  classifyTrafficTier,
   computeOneMinuteFade,
+  resolveArcVisualStyle,
   type Aggregate24hArc,
   type ServerNode,
+  type TrafficDirection,
   type TrafficEvent,
 } from './types';
 
 const EARTH_RADIUS = 1.0;
+const MAX_LIVE_ARCS = 96;
+const MAX_DOT_INSTANCES = 200;
+const MAX_RING_INSTANCES = 110;
+const MAX_PULSE_INSTANCES = 200;
+
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
@@ -24,7 +30,13 @@ export function latLonToVector3(lat: number, lon: number, radius: number, out = 
   );
 }
 
-function buildArcCurve(startLat: number, startLon: number, endLat: number, endLon: number): THREE.CatmullRomCurve3 {
+function buildArcCurve(
+  startLat: number,
+  startLon: number,
+  endLat: number,
+  endLon: number,
+  altitudeBoost = 0,
+): THREE.CatmullRomCurve3 {
   const start = latLonToVector3(startLat, startLon, EARTH_RADIUS);
   const end = latLonToVector3(endLat, endLon, EARTH_RADIUS);
   const startN = start.clone().normalize();
@@ -32,8 +44,8 @@ function buildArcCurve(startLat: number, startLon: number, endLat: number, endLo
   const dot = THREE.MathUtils.clamp(startN.dot(endN), -1, 1);
   const angle = Math.acos(dot);
 
-  const altitude = Math.max(0.035, Math.sin(Math.min(angle, Math.PI) * 0.5) * 0.36 + 0.025);
-  const segments = 28;
+  const altitude = Math.max(0.036, Math.sin(Math.min(angle, Math.PI) * 0.5) * 0.35 + 0.024) + altitudeBoost;
+  const segments = 22;
   const pts: THREE.Vector3[] = new Array(segments + 1);
 
   for (let i = 0; i <= segments; i++) {
@@ -102,24 +114,24 @@ function createArcTubeMaterial(
 
 interface LiveArcRecord {
   event: TrafficEvent;
+  direction: TrafficDirection;
+  color: THREE.Color;
+  pulseColor: THREE.Color;
   curve: THREE.CatmullRomCurve3;
   tube: THREE.Mesh<THREE.TubeGeometry, THREE.ShaderMaterial>;
   totalIndices: number;
   fullyGrown: boolean;
-  pulse: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
-  originDot: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
-  originRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   originPos: THREE.Vector3;
   originDir: THREE.Vector3;
+  originQuat: THREE.Quaternion;
   isThreat: boolean;
 }
 
 interface History24hArcRecord {
   arc: Aggregate24hArc;
+  color: THREE.Color;
   curve: THREE.CatmullRomCurve3;
   tube: THREE.Mesh<THREE.TubeGeometry, THREE.ShaderMaterial>;
-  pulse: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
-  originDot: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   originPos: THREE.Vector3;
   originDir: THREE.Vector3;
   phaseOffset: number;
@@ -143,6 +155,8 @@ interface ProjectedScreenPoint {
   visible: boolean;
 }
 
+export type DirectionFilter = 'all' | 'inbound' | 'outbound';
+
 export class GlobeEngine {
   private readonly container: HTMLElement;
   private readonly scene: THREE.Scene;
@@ -154,23 +168,29 @@ export class GlobeEngine {
   private readonly history24hGroup = new THREE.Group();
   private readonly serverGroup = new THREE.Group();
 
+  // 3 个 GPU InstancedMesh 批渲染全部源点、波纹环与头部光球（将 600+ Draw Call 压缩为 3 个 Draw Call）
+  private readonly dotInstanced: THREE.InstancedMesh;
+  private readonly ringInstanced: THREE.InstancedMesh;
+  private readonly pulseInstanced: THREE.InstancedMesh;
+
   private readonly liveArcs: LiveArcRecord[] = [];
   private readonly historyArcs: History24hArcRecord[] = [];
   private readonly pendingEvents: TrafficEvent[] = [];
 
-  private readonly sharedDotGeo = new THREE.SphereGeometry(0.0085, 8, 8);
-  private readonly sharedPulseGeo = new THREE.SphereGeometry(0.0105, 8, 8);
-  private readonly sharedRingGeo = new THREE.RingGeometry(0.012, 0.0195, 20);
   private readonly arcRadiusScaleUniform = { value: 1.0 };
 
-  // 预分配临时向量与投影输出对象，确保 requestAnimationFrame 每帧 0 堆对象分配（消除 GC 掉帧）
+  // 预分配临时对象，保证 requestAnimationFrame 每帧 0 堆对象分配
   private readonly tmpCamDir = new THREE.Vector3();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpTipPos = new THREE.Vector3();
+  private readonly tmpPulsePos = new THREE.Vector3();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpIdentityQuat = new THREE.Quaternion();
+  private readonly tmpColor = new THREE.Color();
   private readonly tmpProj: ProjectedScreenPoint = { x: 0, y: 0, visible: false };
 
-  // 缓存画布几何尺寸，彻底消除 pointermove 与每帧投影时的 getBoundingClientRect / clientWidth 强制重排
   private viewW = 1280;
   private viewH = 720;
   private viewLeft = 0;
@@ -184,6 +204,7 @@ export class GlobeEngine {
   private serverRings: Array<{ mesh: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; phase: number }> = [];
 
   private show24h = false;
+  private directionFilter: DirectionFilter = 'all';
   private autoRotate = true;
   private userInteracting = false;
   private interactionEndAt = 0;
@@ -230,7 +251,7 @@ export class GlobeEngine {
     this.camera = new THREE.PerspectiveCamera(42, this.viewW / this.viewH, 0.1, 100);
     this.camera.position.copy(latLonToVector3(serverNode.lat, serverNode.lon, 2.85));
 
-    // alpha: false + stencil: false 开启浏览器硬件直通翻转合成（Direct Composition），省去全屏 4K Alpha 混合开销
+    // 不透明帧缓冲 + 合理像素比上限（1.5），在 4K / 高刷屏保持满帧流畅
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -238,7 +259,7 @@ export class GlobeEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(this.viewW, this.viewH);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.16;
     container.appendChild(this.renderer.domElement);
@@ -271,6 +292,48 @@ export class GlobeEngine {
       this.onInteractionChange?.(false);
     });
 
+    // 初始化 3 个 GPU InstancedMesh 并预分配 instanceColor 缓冲区，杜绝首次入流着色器重编译卡顿
+    const white = new THREE.Color(0xffffff);
+    this.dotInstanced = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.0085, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false }),
+      MAX_DOT_INSTANCES,
+    );
+    this.dotInstanced.frustumCulled = false;
+    this.dotInstanced.setColorAt(0, white);
+    this.dotInstanced.count = 0;
+
+    this.ringInstanced = new THREE.InstancedMesh(
+      new THREE.RingGeometry(0.012, 0.0195, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      MAX_RING_INSTANCES,
+    );
+    this.ringInstanced.frustumCulled = false;
+    this.ringInstanced.setColorAt(0, white);
+    this.ringInstanced.count = 0;
+
+    this.pulseInstanced = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.011, 8, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+      MAX_PULSE_INSTANCES,
+    );
+    this.pulseInstanced.frustumCulled = false;
+    this.pulseInstanced.setColorAt(0, white);
+    this.pulseInstanced.count = 0;
+
     this.setupLights();
     this.setupStars();
     this.setupEarthAndAtmosphere();
@@ -278,6 +341,9 @@ export class GlobeEngine {
     this.scene.add(this.serverGroup);
     this.scene.add(this.history24hGroup);
     this.scene.add(this.liveGroup);
+    this.scene.add(this.dotInstanced);
+    this.scene.add(this.ringInstanced);
+    this.scene.add(this.pulseInstanced);
     this.history24hGroup.visible = this.show24h;
 
     this.rebuildServerMarker();
@@ -285,9 +351,16 @@ export class GlobeEngine {
     this.animate();
   }
 
-  /** 判断当前是否处于用户拖拽/滚轮阻尼过渡期（用于侧栏延后重度 DOM 更新） */
   public isInteracting(): boolean {
     return this.userInteracting || performance.now() - this.interactionEndAt < 140;
+  }
+
+  public setDirectionFilter(filter: DirectionFilter): void {
+    this.directionFilter = filter;
+    for (let i = 0; i < this.liveArcs.length; i++) {
+      const item = this.liveArcs[i];
+      item.tube.visible = filter === 'all' || item.direction === filter;
+    }
   }
 
   private syncCanvasBounds(): void {
@@ -314,7 +387,7 @@ export class GlobeEngine {
   }
 
   private setupStars(): void {
-    const starCount = 1100;
+    const starCount = 900;
     const positions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const r = 13 + Math.random() * 26;
@@ -330,7 +403,7 @@ export class GlobeEngine {
       color: 0xb8c7dc,
       size: 0.042,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.3,
       depthWrite: false,
     });
     this.scene.add(new THREE.Points(geo, mat));
@@ -338,7 +411,7 @@ export class GlobeEngine {
 
   private setupEarthAndAtmosphere(): void {
     const { colorMap, specularMap } = createEarthTextures();
-    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 80, 56);
+    const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 72, 48);
     const earthMat = new THREE.MeshPhongMaterial({
       map: colorMap,
       specularMap,
@@ -348,7 +421,7 @@ export class GlobeEngine {
     const earthMesh = new THREE.Mesh(earthGeo, earthMat);
     this.scene.add(earthMesh);
 
-    const atmosGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.068, 56, 40);
+    const atmosGeo = new THREE.SphereGeometry(EARTH_RADIUS * 1.066, 48, 36);
     const atmosMat = new THREE.ShaderMaterial({
       vertexShader: `
         varying vec3 vNormal;
@@ -361,7 +434,7 @@ export class GlobeEngine {
         varying vec3 vNormal;
         void main() {
           float intensity = pow(0.64 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 3.5);
-          gl_FragColor = vec4(0.22, 0.54, 0.92, 0.46) * intensity;
+          gl_FragColor = vec4(0.22, 0.54, 0.92, 0.45) * intensity;
         }
       `,
       blending: THREE.AdditiveBlending,
@@ -390,7 +463,7 @@ export class GlobeEngine {
     const orient = createOrientQuaternion(this.serverPos);
 
     const coreMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.012, 14, 14),
+      new THREE.SphereGeometry(0.012, 12, 12),
       new THREE.MeshBasicMaterial({ color: 0xe2f1ff }),
     );
     coreMesh.position.copy(this.serverPos).addScaledVector(this.serverDir, 0.004);
@@ -398,7 +471,7 @@ export class GlobeEngine {
     this.serverCoreMesh = coreMesh;
 
     const beamHeight = 0.095;
-    const beamGeo = new THREE.CylinderGeometry(0.0014, 0.0038, beamHeight, 10);
+    const beamGeo = new THREE.CylinderGeometry(0.0014, 0.0038, beamHeight, 8);
     beamGeo.translate(0, beamHeight * 0.5, 0);
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0x7dd3fc,
@@ -422,7 +495,7 @@ export class GlobeEngine {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.0205, 28), ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.0205, 24), ringMat);
       ring.position.copy(this.serverPos).addScaledVector(this.serverDir, 0.005);
       ring.quaternion.copy(orient);
       this.serverGroup.add(ring);
@@ -431,130 +504,79 @@ export class GlobeEngine {
   }
 
   public addLiveEvent(event: TrafficEvent): void {
-    // 拖拽旋转期间将新几何体实例化入队并在渲染帧分摊（每帧最多实例化 2 条），彻底避免拖拽中途突发几何构建卡顿
-    if (this.userInteracting) {
-      this.pendingEvents.push(event);
-      if (this.pendingEvents.length > 48) {
-        this.pendingEvents.shift();
-      }
-      return;
+    // 统一走帧预算队列（每帧最多实例化 1-2 条），消除突发入流导致的单帧耗时尖峰
+    this.pendingEvents.push(event);
+    if (this.pendingEvents.length > 48) {
+      this.pendingEvents.shift();
     }
-    this.instantiateLiveArc(event);
   }
 
   private instantiateLiveArc(event: TrafficEvent): void {
-    if (this.liveArcs.length >= 150) {
+    if (this.liveArcs.length >= MAX_LIVE_ARCS) {
       this.disposeLiveArcAt(0);
     }
 
-    const tier = classifyTrafficTier(event.bytes, event.threatLevel);
-    const curve = buildArcCurve(event.lat, event.lon, this.serverNode.lat, this.serverNode.lon);
-    const tubeGeo = new THREE.TubeGeometry(curve, 32, tier.arcRadius, 5, false);
+    const style = resolveArcVisualStyle(event);
+    // 接收数据（inbound）：Client IP -> Server；发送数据（outbound）：Server -> Client IP（略微抬升弧顶避免双向重叠）
+    const curve =
+      style.direction === 'outbound'
+        ? buildArcCurve(this.serverNode.lat, this.serverNode.lon, event.lat, event.lon, 0.028)
+        : buildArcCurve(event.lat, event.lon, this.serverNode.lat, this.serverNode.lon, 0);
+
+    const tubeGeo = new THREE.TubeGeometry(curve, 22, style.arcRadius, 4, false);
     const totalIndices = tubeGeo.index ? tubeGeo.index.count : 0;
     tubeGeo.setDrawRange(0, 0);
 
-    const tubeMat = createArcTubeMaterial(tier.colorInt, tier.arcRadius, 0.92, this.arcRadiusScaleUniform);
+    const tubeMat = createArcTubeMaterial(style.colorInt, style.arcRadius, 0.9, this.arcRadiusScaleUniform);
     const tube = new THREE.Mesh(tubeGeo, tubeMat);
+    tube.visible = this.directionFilter === 'all' || style.direction === this.directionFilter;
     this.liveGroup.add(tube);
-
-    const pulseMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 1.0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const pulse = new THREE.Mesh(this.sharedPulseGeo, pulseMat);
-    curve.getPoint(0, pulse.position);
-    this.liveGroup.add(pulse);
 
     const originPos = latLonToVector3(event.lat, event.lon, EARTH_RADIUS + 0.005);
     const originDir = originPos.clone().normalize();
-    const originDotMat = new THREE.MeshBasicMaterial({
-      color: tier.colorInt,
-      transparent: true,
-      opacity: 1.0,
-    });
-    const originDot = new THREE.Mesh(this.sharedDotGeo, originDotMat);
-    originDot.position.copy(originPos);
-    this.liveGroup.add(originDot);
-
-    const originRingMat = new THREE.MeshBasicMaterial({
-      color: tier.colorInt,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const originRing = new THREE.Mesh(this.sharedRingGeo, originRingMat);
-    originRing.position.copy(originPos);
-    originRing.quaternion.copy(createOrientQuaternion(originPos));
-    this.liveGroup.add(originRing);
+    const originQuat = createOrientQuaternion(originPos);
 
     this.liveArcs.push({
       event,
+      direction: style.direction,
+      color: new THREE.Color(style.colorInt),
+      pulseColor: new THREE.Color(style.pulseColorInt),
       curve,
       tube,
       totalIndices,
       fullyGrown: false,
-      pulse,
-      originDot,
-      originRing,
       originPos,
       originDir,
-      isThreat: event.threatLevel === 'high' || event.threatLevel === 'critical',
+      originQuat,
+      isThreat: style.tierKey === 'threat',
     });
   }
 
   public set24hArcs(arcs: Aggregate24hArc[]): void {
     for (const item of this.historyArcs) {
-      this.history24hGroup.remove(item.tube, item.pulse, item.originDot);
+      this.history24hGroup.remove(item.tube);
       item.tube.geometry.dispose();
       item.tube.material.dispose();
-      item.pulse.material.dispose();
-      item.originDot.material.dispose();
     }
     this.historyArcs.length = 0;
 
     arcs.forEach((arc, idx) => {
       const tier = classify24hTier(arc.totalBytes, arc.threatCount, arc.maxThreatLevel);
-      const curve = buildArcCurve(arc.lat, arc.lon, this.serverNode.lat, this.serverNode.lon);
+      const curve = buildArcCurve(arc.lat, arc.lon, this.serverNode.lat, this.serverNode.lon, 0.01);
       const histRadius = tier.arcRadius * 0.72;
-      const tubeGeo = new THREE.TubeGeometry(curve, 30, histRadius, 4, false);
+      const tubeGeo = new THREE.TubeGeometry(curve, 22, histRadius, 4, false);
       const tubeMat = createArcTubeMaterial(tier.colorInt, histRadius, 0.28, this.arcRadiusScaleUniform);
       const tube = new THREE.Mesh(tubeGeo, tubeMat);
       this.history24hGroup.add(tube);
 
-      const pulseMat = new THREE.MeshBasicMaterial({
-        color: tier.colorInt,
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const pulse = new THREE.Mesh(this.sharedPulseGeo, pulseMat);
-      pulse.scale.setScalar(0.75);
-      this.history24hGroup.add(pulse);
-
       const originPos = latLonToVector3(arc.lat, arc.lon, EARTH_RADIUS + 0.004);
       const originDir = originPos.clone().normalize();
-      const originDotMat = new THREE.MeshBasicMaterial({
-        color: tier.colorInt,
-        transparent: true,
-        opacity: 0.75,
-      });
-      const originDot = new THREE.Mesh(this.sharedDotGeo, originDotMat);
-      originDot.scale.setScalar(0.85);
-      originDot.position.copy(originPos);
-      this.history24hGroup.add(originDot);
 
       this.historyArcs.push({
         arc,
+        color: new THREE.Color(tier.colorInt),
         curve,
         tube,
-        pulse,
-        originDot,
         originPos,
         originDir,
         phaseOffset: (idx * 0.13) % 1,
@@ -578,7 +600,7 @@ export class GlobeEngine {
       startPos: this.camera.position.clone(),
       endPos,
       startTime: performance.now(),
-      duration: 820,
+      duration: 800,
     };
   }
 
@@ -587,17 +609,21 @@ export class GlobeEngine {
   }
 
   public getLiveArcCount(): number {
-    return this.liveArcs.length + this.pendingEvents.length;
+    if (this.directionFilter === 'all') {
+      return this.liveArcs.length + this.pendingEvents.length;
+    }
+    let cnt = 0;
+    for (let i = 0; i < this.liveArcs.length; i++) {
+      if (this.liveArcs[i].direction === this.directionFilter) cnt++;
+    }
+    return cnt;
   }
 
   private disposeLiveArcAt(index: number): void {
     const item = this.liveArcs[index];
-    this.liveGroup.remove(item.tube, item.pulse, item.originDot, item.originRing);
+    this.liveGroup.remove(item.tube);
     item.tube.geometry.dispose();
     item.tube.material.dispose();
-    item.pulse.material.dispose();
-    item.originDot.material.dispose();
-    item.originRing.material.dispose();
     this.liveArcs.splice(index, 1);
   }
 
@@ -619,7 +645,6 @@ export class GlobeEngine {
   };
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
-    // 零 DOM 读取：直接使用缓存的画布偏移量，绝不在拖拽高频事件中触发 getBoundingClientRect()
     this.pointerX = e.clientX - this.viewLeft;
     this.pointerY = e.clientY - this.viewTop;
     this.hasPointer = true;
@@ -635,7 +660,6 @@ export class GlobeEngine {
     }
   };
 
-  /** 零分配屏幕投影（复用 tmpCamDir、tmpVecA 与 tmpProj） */
   private projectToScreenFast(pos: THREE.Vector3, unitDir: THREE.Vector3): ProjectedScreenPoint {
     const visible = this.tmpCamDir.dot(unitDir) > 0.08;
     this.tmpVecA.copy(pos).project(this.camera);
@@ -647,8 +671,7 @@ export class GlobeEngine {
 
   private updateHover(nowMs: number): void {
     if (!this.onHoverCallback || !this.hasPointer || this.userInteracting) return;
-    // 指针未移动且地球静止时按 65ms 节流悬停检测，降低不必要计算
-    if (!this.pointerDirty && nowMs - this.lastHoverCheckMs < 65) return;
+    if (!this.pointerDirty && nowMs - this.lastHoverCheckMs < 75) return;
     this.pointerDirty = false;
     this.lastHoverCheckMs = nowMs;
 
@@ -678,6 +701,7 @@ export class GlobeEngine {
     let bestLiveY = 0;
     for (let i = this.liveArcs.length - 1; i >= 0; i--) {
       const item = this.liveArcs[i];
+      if (!item.tube.visible) continue;
       const sc = this.projectToScreenFast(item.originPos, item.originDir);
       if (!sc.visible) continue;
       const dx = sc.x - x;
@@ -749,10 +773,9 @@ export class GlobeEngine {
     const nowMs = Date.now();
     const sec = nowPerf * 0.001;
 
-    // 分摊消费拖拽期间缓存的待生成弧线（每帧最多 2 条，帧时间平顺无毛刺）
-    if (this.pendingEvents.length > 0) {
-      const budget = this.userInteracting ? 1 : 3;
-      for (let k = 0; k < budget && this.pendingEvents.length > 0; k++) {
+    // 拖拽期间每帧 0 几何构建（松手后每帧 2 条平滑补齐），拖拽绝对零毛刺
+    if (!this.userInteracting && this.pendingEvents.length > 0) {
+      for (let k = 0; k < 2 && this.pendingEvents.length > 0; k++) {
         const nextEv = this.pendingEvents.shift();
         if (nextEv) this.instantiateLiveArc(nextEv);
       }
@@ -795,23 +818,27 @@ export class GlobeEngine {
       r.mesh.material.opacity = (1 - p) * 0.62;
     }
 
-    // 仅在屏幕坐标变化超过 0.15px 时才写入 DOM style.transform，减少无效样式脏标记
     if (this.serverLabelEl) {
       this.tmpTipPos.copy(this.serverDir).multiplyScalar(EARTH_RADIUS + 0.105 * beamScale);
       const proj = this.projectToScreenFast(this.tmpTipPos, this.serverDir);
-      const rx = Math.round(proj.x * 5) * 0.2;
-      const ry = Math.round(proj.y * 5) * 0.2;
+      const rx = Math.round(proj.x * 4) * 0.25;
+      const ry = Math.round(proj.y * 4) * 0.25;
       const vis = proj.visible ? '1' : '0.18';
       if (rx !== this.lastLabelX || ry !== this.lastLabelY) {
         this.lastLabelX = rx;
         this.lastLabelY = ry;
-        this.serverLabelEl.style.transform = `translate3d(${rx.toFixed(1)}px, ${ry.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        this.serverLabelEl.style.transform = `translate3d(${rx.toFixed(2)}px, ${ry.toFixed(2)}px, 0) translate(-50%, -100%)`;
       }
       if (vis !== this.lastLabelVis) {
         this.lastLabelVis = vis;
         this.serverLabelEl.style.opacity = vis;
       }
     }
+
+    // 批量更新 3 个 InstancedMesh（源点、波纹环、头部流光脉冲）
+    let dotIdx = 0;
+    let ringIdx = 0;
+    let pulseIdx = 0;
 
     for (let i = this.liveArcs.length - 1; i >= 0; i--) {
       const item = this.liveArcs[i];
@@ -833,34 +860,83 @@ export class GlobeEngine {
           item.tube.geometry.setDrawRange(0, Math.floor(item.totalIndices * growT));
         }
       }
-      item.tube.material.uniforms.uOpacity.value = opacity * 0.92;
+      item.tube.material.uniforms.uOpacity.value = opacity * 0.9;
 
-      if (ageSec < 25 || item.event.persistent) {
-        const pulseT = ageSec < 0.65 ? Math.max(0.02, ageSec / 0.65) : (ageSec * 0.52) % 1;
-        item.pulse.visible = true;
-        item.curve.getPoint(pulseT, item.pulse.position);
-        item.pulse.material.opacity = opacity * (item.isThreat ? 0.95 : 0.85);
-        item.pulse.scale.setScalar((item.isThreat ? 1.1 : 0.8) * markerScale);
-      } else if (item.pulse.visible) {
-        item.pulse.visible = false;
+      if (!item.tube.visible) continue;
+
+      // 1. 头部流光脉冲（inbound: IP->Server, outbound: Server->IP）
+      if ((ageSec < 26 || item.event.persistent) && pulseIdx < MAX_PULSE_INSTANCES) {
+        const pulseT = ageSec < 0.65 ? Math.max(0.02, ageSec / 0.65) : (ageSec * 0.54) % 1;
+        item.curve.getPoint(pulseT, this.tmpPulsePos);
+        const pScale = (item.isThreat ? 1.08 : 0.84) * markerScale;
+        this.tmpScale.setScalar(pScale);
+        this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+        this.pulseInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+        this.tmpColor.copy(item.pulseColor).multiplyScalar(opacity);
+        this.pulseInstanced.setColorAt(pulseIdx, this.tmpColor);
+        pulseIdx++;
       }
 
-      item.originDot.material.opacity = opacity;
-      item.originDot.scale.setScalar(markerScale * 0.78);
-      const ringPhase = (ageSec * (item.isThreat ? 1.3 : 0.8)) % 1;
-      item.originRing.scale.setScalar((1 + ringPhase * (item.isThreat ? 2.3 : 1.5)) * markerScale * 0.72);
-      item.originRing.material.opacity = opacity * (1 - ringPhase) * 0.56;
+      // 2. 来源/目标客户端城市光点
+      if (dotIdx < MAX_DOT_INSTANCES) {
+        const dScale = markerScale * (0.42 + 0.38 * opacity);
+        this.tmpScale.setScalar(dScale);
+        this.tmpMat4.compose(item.originPos, this.tmpIdentityQuat, this.tmpScale);
+        this.dotInstanced.setMatrixAt(dotIdx, this.tmpMat4);
+        this.tmpColor.copy(item.color).multiplyScalar(0.35 + 0.65 * opacity);
+        this.dotInstanced.setColorAt(dotIdx, this.tmpColor);
+        dotIdx++;
+      }
+
+      // 3. 扩散波纹环
+      if (ringIdx < MAX_RING_INSTANCES && opacity > 0.14) {
+        const ringPhase = (ageSec * (item.isThreat ? 1.25 : 0.78)) % 1;
+        const rScale = (1 + ringPhase * (item.isThreat ? 2.2 : 1.45)) * markerScale * 0.7;
+        this.tmpScale.setScalar(rScale);
+        this.tmpMat4.compose(item.originPos, item.originQuat, this.tmpScale);
+        this.ringInstanced.setMatrixAt(ringIdx, this.tmpMat4);
+        this.tmpColor.copy(item.color).multiplyScalar(opacity * (1 - ringPhase) * 0.82);
+        this.ringInstanced.setColorAt(ringIdx, this.tmpColor);
+        ringIdx++;
+      }
     }
 
+    // 叠加 24h 历史源点与流光到同一批 InstancedMesh（0 额外 Draw Call！）
     if (this.show24h) {
       for (let i = 0; i < this.historyArcs.length; i++) {
         const item = this.historyArcs[i];
-        const t = (sec * 0.16 + item.phaseOffset) % 1;
-        item.curve.getPoint(t, item.pulse.position);
-        item.pulse.scale.setScalar(markerScale * 0.62);
-        item.originDot.scale.setScalar(markerScale * 0.68);
+        if (pulseIdx < MAX_PULSE_INSTANCES) {
+          const t = (sec * 0.16 + item.phaseOffset) % 1;
+          item.curve.getPoint(t, this.tmpPulsePos);
+          this.tmpScale.setScalar(markerScale * 0.58);
+          this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+          this.pulseInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+          this.tmpColor.copy(item.color).multiplyScalar(0.68);
+          this.pulseInstanced.setColorAt(pulseIdx, this.tmpColor);
+          pulseIdx++;
+        }
+        if (dotIdx < MAX_DOT_INSTANCES) {
+          this.tmpScale.setScalar(markerScale * 0.62);
+          this.tmpMat4.compose(item.originPos, this.tmpIdentityQuat, this.tmpScale);
+          this.dotInstanced.setMatrixAt(dotIdx, this.tmpMat4);
+          this.tmpColor.copy(item.color).multiplyScalar(0.7);
+          this.dotInstanced.setColorAt(dotIdx, this.tmpColor);
+          dotIdx++;
+        }
       }
     }
+
+    this.dotInstanced.count = dotIdx;
+    this.dotInstanced.instanceMatrix.needsUpdate = true;
+    if (this.dotInstanced.instanceColor) this.dotInstanced.instanceColor.needsUpdate = true;
+
+    this.ringInstanced.count = ringIdx;
+    this.ringInstanced.instanceMatrix.needsUpdate = true;
+    if (this.ringInstanced.instanceColor) this.ringInstanced.instanceColor.needsUpdate = true;
+
+    this.pulseInstanced.count = pulseIdx;
+    this.pulseInstanced.instanceMatrix.needsUpdate = true;
+    if (this.pulseInstanced.instanceColor) this.pulseInstanced.instanceColor.needsUpdate = true;
 
     this.updateHover(nowMs);
     this.renderer.render(this.scene, this.camera);
@@ -871,6 +947,12 @@ export class GlobeEngine {
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.dotInstanced.geometry.dispose();
+    (this.dotInstanced.material as THREE.Material).dispose();
+    this.ringInstanced.geometry.dispose();
+    (this.ringInstanced.material as THREE.Material).dispose();
+    this.pulseInstanced.geometry.dispose();
+    (this.pulseInstanced.material as THREE.Material).dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }

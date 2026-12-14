@@ -1,8 +1,9 @@
 import './styles.css';
 import { TrafficFeedController, type FeedStatusKind } from './dataFeed';
-import { GlobeEngine, type HoverInfo } from './globeEngine';
+import { GlobeEngine, type DirectionFilter, type HoverInfo } from './globeEngine';
 import {
   applyStaticDomI18n,
+  getLocale,
   getLocalePreference,
   localizeCity,
   onLocaleChange,
@@ -24,6 +25,8 @@ import {
   formatTimeOnly,
   getTierLabel,
   getTierRange,
+  resolveArcVisualStyle,
+  resolveEventDirection,
   resolvePreviewServerByEnv,
   TRAFFIC_TIERS,
   type Aggregate24hArc,
@@ -115,6 +118,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function setText(node: Element, next: string): void {
+  if (node.textContent !== next) {
+    node.textContent = next;
+  }
+}
+
 function formatCoord(lat: number, lon: number): string {
   const latStr = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}`;
   const lonStr = `${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
@@ -204,6 +213,7 @@ function main(): void {
   let serverNode = loadServerConfig();
   let feedConfig = loadFeedConfig();
   let feedFilter: 'all' | 'threat' | 'large' = 'all';
+  let directionFilter: DirectionFilter = 'all';
   let feedPaused = false;
   let currentStatusKind: FeedStatusKind = 'sim';
   let lastMetricsSnapshot: ServerMetrics | null = null;
@@ -221,13 +231,18 @@ function main(): void {
   const recentEvents: TrafficEvent[] = [];
   const ipBurstMap = new Map<string, IpBurstRecord>();
   const history24hMap = new Map<string, Aggregate24hArc>();
-  const bytesBuckets = new Array<number>(60).fill(0);
+  const rxBuckets = new Array<number>(60).fill(0);
+  const txBuckets = new Array<number>(60).fill(0);
   const metricsHistory: Array<{ rx: number; tx: number; cpu: number }> = [];
   let lastBucketSec = Math.floor(Date.now() / 1000);
   let lastClockSec = -1;
   let dirty24hRender = false;
+  let sparklineDirty = true;
+  let lastBurstSignature = '';
+  let lastThreatLevel = '';
 
   function renderTierLegend(): void {
+    if (tierLegendList.hidden) return;
     tierLegendList.replaceChildren();
     for (const key of Object.keys(TRAFFIC_TIERS) as TrafficTierKey[]) {
       const tier = TRAFFIC_TIERS[key];
@@ -247,10 +262,10 @@ function main(): void {
     if (!force && sec === lastClockSec) return;
     lastClockSec = sec;
     const { dateText, timeText, tzFull, iso } = formatHudClock(nowMs);
-    hudClockDate.textContent = dateText;
-    hudClockDate.title = tzFull;
-    hudClockTime.textContent = timeText;
-    hudClockTime.title = tzFull;
+    setText(hudClockDate, dateText);
+    if (hudClockDate.title !== tzFull) hudClockDate.title = tzFull;
+    setText(hudClockTime, timeText);
+    if (hudClockTime.title !== tzFull) hudClockTime.title = tzFull;
     hudClockTime.dateTime = iso;
   }
   syncHudClock(Date.now(), true);
@@ -319,6 +334,7 @@ function main(): void {
     } else if (info.kind === 'live' && info.event) {
       const ev = info.event;
       const tier = classifyTrafficTier(ev.bytes, ev.threatLevel);
+      const dir = resolveEventDirection(ev);
       const title = el('div', 'hover-tooltip__title');
       title.append(
         el('span', undefined, `${localizeCity(ev.city)} (${ev.country})`),
@@ -327,7 +343,13 @@ function main(): void {
       const meta = el('div', 'hover-tooltip__meta');
       const remain = Math.max(0, 60 - (info.ageSec ?? 0));
       const srcLabel = ev.source === 'cloudflare_edge' ? t('tipSrcCf') : t('tipSrcOrigin');
+      const hasBreakdown = typeof ev.rxBytes === 'number' && typeof ev.txBytes === 'number' && ev.rxBytes > 0 && ev.txBytes > 0;
+      const bytesSummary = hasBreakdown
+        ? `↓${formatBytes(ev.rxBytes!)} / ↑${formatBytes(ev.txBytes!)} · HTTP ${ev.status}`
+        : `${formatBytes(ev.bytes)} · HTTP ${ev.status} (${getTierLabel(tier.key)})`;
       meta.append(
+        el('span', undefined, t('tipDirection')),
+        el('strong', undefined, dir === 'outbound' ? t('tipDirOutbound') : t('tipDirInbound')),
         el('span', undefined, t('tipTime')),
         el('strong', undefined, formatDateTime(ev.ts)),
         el('span', undefined, t('tipSource')),
@@ -335,7 +357,7 @@ function main(): void {
         el('span', undefined, t('tipRequest')),
         el('strong', undefined, `${ev.method} ${ev.path}`),
         el('span', undefined, t('tipTrafficStatus')),
-        el('strong', undefined, `${formatBytes(ev.bytes)} · HTTP ${ev.status} (${getTierLabel(tier.key)})`),
+        el('strong', undefined, bytesSummary),
         el('span', undefined, t('tipFadeStage')),
         el('strong', undefined, `${info.stageLabel ?? ''} · ${t('tipRemainSec', { s: remain.toFixed(0) })}`),
       );
@@ -394,27 +416,36 @@ function main(): void {
   });
   syncServerLabels();
 
-  function advanceByteBuckets(nowSec: number): void {
+  function advanceByteBuckets(nowSec: number): boolean {
     const diff = nowSec - lastBucketSec;
-    if (diff <= 0) return;
+    if (diff <= 0) return false;
     if (diff >= 60) {
-      bytesBuckets.fill(0);
+      rxBuckets.fill(0);
+      txBuckets.fill(0);
     } else {
       for (let i = 0; i < diff; i++) {
-        bytesBuckets.shift();
-        bytesBuckets.push(0);
+        rxBuckets.shift();
+        rxBuckets.push(0);
+        txBuckets.shift();
+        txBuckets.push(0);
       }
     }
     lastBucketSec = nowSec;
+    return true;
   }
 
-  function recordBytes(bytes: number, tsMs: number): void {
+  function recordBytes(ev: TrafficEvent): void {
     const nowSec = Math.floor(Date.now() / 1000);
     advanceByteBuckets(nowSec);
-    const evSec = Math.floor(tsMs / 1000);
+    const evSec = Math.floor(ev.ts / 1000);
     const offset = nowSec - evSec;
     if (offset >= 0 && offset < 60) {
-      bytesBuckets[59 - offset] += bytes;
+      const dir = resolveEventDirection(ev);
+      const rx = typeof ev.rxBytes === 'number' ? ev.rxBytes : dir === 'inbound' ? ev.bytes : 0;
+      const tx = typeof ev.txBytes === 'number' ? ev.txBytes : dir === 'outbound' ? ev.bytes : 0;
+      rxBuckets[59 - offset] += rx;
+      txBuckets[59 - offset] += tx;
+      sparklineDirty = true;
     }
   }
 
@@ -451,6 +482,9 @@ function main(): void {
   }
 
   function passesFilter(ev: TrafficEvent): boolean {
+    if (directionFilter !== 'all' && resolveEventDirection(ev) !== directionFilter) {
+      return false;
+    }
     if (feedFilter === 'threat') return ev.threatLevel === 'high' || ev.threatLevel === 'critical' || ev.threatLevel === 'medium';
     if (feedFilter === 'large') return ev.bytes >= 1024 * 1024;
     return true;
@@ -458,9 +492,10 @@ function main(): void {
 
   function createFeedRow(ev: TrafficEvent, nowMs: number): HTMLLIElement {
     const tier = classifyTrafficTier(ev.bytes, ev.threatLevel);
+    const visual = resolveArcVisualStyle(ev);
     const isThreat = ev.threatLevel === 'high' || ev.threatLevel === 'critical';
     const li = el('li', isThreat ? 'feed-item feed-item--threat' : 'feed-item');
-    li.style.setProperty('--tier-color', tier.hex);
+    li.style.setProperty('--tier-color', visual.hex);
     li.dataset.eventTs = String(ev.ts);
     li.dataset.persistent = ev.persistent ? '1' : '0';
 
@@ -469,6 +504,11 @@ function main(): void {
     left.append(
       el('span', 'feed-item__ip', ev.ip),
       el('span', 'feed-item__city', `${localizeCity(ev.city)}·${ev.country}`),
+      el(
+        'span',
+        visual.direction === 'outbound' ? 'dir-badge dir-badge--out' : 'dir-badge dir-badge--in',
+        visual.direction === 'outbound' ? t('dirOutbound') : t('dirInbound'),
+      ),
     );
     if (ev.source === 'cloudflare_edge') {
       left.append(el('span', 'feed-item__cf-badge', t('badgeCfEdge')));
@@ -506,19 +546,19 @@ function main(): void {
 
   function updateTtlBadge(badge: HTMLElement, ts: number, persistent: boolean, nowMs: number): void {
     if (persistent) {
-      badge.textContent = t('ttlPersistent');
+      setText(badge, t('ttlPersistent'));
       badge.classList.remove('is-expired');
       return;
     }
     const ageSec = Math.max(0, (nowMs - ts) / 1000);
     if (ageSec >= 60) {
-      badge.textContent = t('ttlFaded');
+      setText(badge, t('ttlFaded'));
       badge.classList.add('is-expired');
       return;
     }
     const fade = computeOneMinuteFade(ageSec);
     const remain = Math.ceil(60 - ageSec);
-    badge.textContent = `${remain}s · ${Math.round(fade.opacity * 100)}%`;
+    setText(badge, `${remain}s · ${Math.round(fade.opacity * 100)}%`);
     badge.classList.remove('is-expired');
   }
 
@@ -606,7 +646,16 @@ function main(): void {
 
     candidates.sort((a, b) => b.score - a.score);
     const top = candidates.slice(0, 12);
-    burstCountTag.textContent = t('burstTagCount', { n: candidates.length });
+    setText(burstCountTag, t('burstTagCount', { n: candidates.length }));
+
+    // 签名去重：高频源列表数据与语言未变化时跳过 DOM 重建，杜绝周期性重排与文本闪烁
+    let sig = `${getLocale()}|${candidates.length}`;
+    for (let i = 0; i < top.length; i++) {
+      const it = top[i];
+      sig += `|${it.rec.ip}:${it.reqCount}:${it.totalBytes}:${it.rate429}:${it.lastTs}`;
+    }
+    if (sig === lastBurstSignature) return;
+    lastBurstSignature = sig;
 
     if (top.length === 0) {
       burstList.replaceChildren(el('li', 'burst-empty', t('burstEmpty')));
@@ -687,7 +736,7 @@ function main(): void {
   function handleTrafficEvent(rawEvent: TrafficEvent): void {
     const ev = detector.evaluate(rawEvent);
     globe.addLiveEvent(ev);
-    recordBytes(ev.bytes, ev.ts);
+    recordBytes(ev);
     recordIpBurst(ev);
     mergeInto24h(ev);
 
@@ -721,28 +770,27 @@ function main(): void {
 
   function updateServerMetricsUI(m: ServerMetrics, pushHistory = true): void {
     lastMetricsSnapshot = m;
-    metricLoadTag.textContent = `Load ${m.load1m.toFixed(2)} · ${m.cpuCores}C`;
-    metricCpuText.textContent = `${m.cpuPct.toFixed(1)}%`;
+    setText(metricLoadTag, `Load ${m.load1m.toFixed(2)} · ${m.cpuCores}C`);
+    setText(metricCpuText, `${m.cpuPct.toFixed(1)}%`);
     metricCpuBar.style.width = `${Math.min(100, Math.max(0, m.cpuPct))}%`;
-    metricCpuBar.className = 'meter-fill';
-    if (m.cpuPct >= 85) metricCpuBar.classList.add('is-danger');
-    else if (m.cpuPct >= 68) metricCpuBar.classList.add('is-warn');
+    const cpuCls = m.cpuPct >= 85 ? 'meter-fill is-danger' : m.cpuPct >= 68 ? 'meter-fill is-warn' : 'meter-fill';
+    if (metricCpuBar.className !== cpuCls) metricCpuBar.className = cpuCls;
 
     const swapHint = m.swapUsedMB > 0 ? ` · Swp ${m.swapUsedMB}M` : '';
-    metricMemText.textContent = `${m.memPct.toFixed(1)}% (${m.memUsedMB}/${m.memTotalMB}M${swapHint})`;
+    setText(metricMemText, `${m.memPct.toFixed(1)}% (${m.memUsedMB}/${m.memTotalMB}M${swapHint})`);
     metricMemBar.style.width = `${Math.min(100, Math.max(0, m.memPct))}%`;
-    metricMemBar.className = 'meter-fill';
-    if (m.memPct >= 85) metricMemBar.classList.add('is-danger');
-    else if (m.memPct >= 72) metricMemBar.classList.add('is-warn');
+    const memCls = m.memPct >= 85 ? 'meter-fill is-danger' : m.memPct >= 72 ? 'meter-fill is-warn' : 'meter-fill';
+    if (metricMemBar.className !== memCls) metricMemBar.className = memCls;
 
-    metricDiskR.textContent = `${t('lblRead')} ${formatRateBps(m.diskReadBps)}`;
-    metricDiskW.textContent = `${t('lblWrite')} ${formatRateBps(m.diskWriteBps)}`;
-    metricNetRx.textContent = `↓ ${m.netRxMbps.toFixed(2)} Mbps`;
-    metricNetTx.textContent = `↑ ${m.netTxMbps.toFixed(2)} Mbps`;
+    setText(metricDiskR, `${t('lblRead')} ${formatRateBps(m.diskReadBps)}`);
+    setText(metricDiskW, `${t('lblWrite')} ${formatRateBps(m.diskWriteBps)}`);
+    setText(metricNetRx, `↓ ${m.netRxMbps.toFixed(2)} Mbps`);
+    setText(metricNetTx, `↑ ${m.netTxMbps.toFixed(2)} Mbps`);
 
     if (pushHistory) {
       metricsHistory.push({ rx: m.netRxMbps, tx: m.netTxMbps, cpu: m.cpuPct });
       if (metricsHistory.length > 30) metricsHistory.shift();
+      sparklineDirty = true;
     }
   }
 
@@ -804,13 +852,14 @@ function main(): void {
     const plotH = cssH - padTop - padBottom;
 
     const useTelemetry = metricsHistory.length >= 2;
-    const rxSeries = useTelemetry ? metricsHistory.map((p) => p.rx) : bytesBuckets.map((b) => (b * 8) / 1_000_000);
-    const txSeries = useTelemetry ? metricsHistory.map((p) => p.tx) : [];
+    const rxSeries = useTelemetry ? metricsHistory.map((p) => p.rx) : rxBuckets.map((b) => (b * 8) / 1_000_000);
+    const txSeries = useTelemetry ? metricsHistory.map((p) => p.tx) : txBuckets.map((b) => (b * 8) / 1_000_000);
     const cpuSeries = useTelemetry ? metricsHistory.map((p) => p.cpu) : [];
 
     const peakVal = Math.max(0, ...rxSeries, ...(txSeries.length ? txSeries : [0]));
     const maxBw = Math.max(0.5, peakVal);
-    sparklinePeakEl.textContent = t('lblPeak', { v: peakVal.toFixed(1) });
+    setText(sparklinePeakEl, t('lblPeak', { v: peakVal.toFixed(1) }));
+    sparklineDirty = false;
     const stepX = rxSeries.length > 1 ? cssW / (rxSeries.length - 1) : cssW;
 
     const grad = ctx.createLinearGradient(0, padTop, 0, cssH);
@@ -871,45 +920,55 @@ function main(): void {
 
   function refreshPeriodicUI(nowMs: number): void {
     syncHudClock(nowMs);
-    advanceByteBuckets(Math.floor(nowMs / 1000));
+    const shifted = advanceByteBuckets(Math.floor(nowMs / 1000));
+    if (shifted && metricsHistory.length < 2) sparklineDirty = true;
 
     // 用户正在高频拖拽/缩放 3D 地球时，暂缓侧栏大块 DOM 销毁重建与 2D Canvas 重绘，保障 120Hz 满帧丝滑旋转
     if (globe.isInteracting()) return;
 
-    kpiLiveArcs.textContent = String(globe.getLiveArcCount());
+    setText(kpiLiveArcs, String(globe.getLiveArcCount()));
 
-    let recent5sBytes = 0;
-    for (let i = 55; i < 60; i++) recent5sBytes += bytesBuckets[i];
-    const mbps = (recent5sBytes * 8) / 5 / 1_000_000;
-    kpiThroughput.textContent = `${mbps.toFixed(2)} Mbps`;
+    let recent5sRx = 0;
+    let recent5sTx = 0;
+    for (let i = 55; i < 60; i++) {
+      recent5sRx += rxBuckets[i];
+      recent5sTx += txBuckets[i];
+    }
+    const rxMbps = (recent5sRx * 8) / 5 / 1_000_000;
+    const txMbps = (recent5sTx * 8) / 5 / 1_000_000;
+    setText(kpiThroughput, `↓${rxMbps.toFixed(1)} / ↑${txMbps.toFixed(1)} Mbps`);
 
     const stats = detector.getStats(nowMs);
-    kpiThreats1m.textContent = String(stats.totalThreats1m);
+    setText(kpiThreats1m, String(stats.totalThreats1m));
     kpiThreatCell.classList.toggle('is-alert', stats.totalThreats1m > 0);
-    cntScanner.textContent = String(stats.scannerCount);
-    cntRateFlood.textContent = String(stats.rateFloodCount);
-    cntAiBot.textContent = String(stats.aiBotCount);
-    cntWafBlock.textContent = String(stats.wafBlockCount);
-    threatBlockedIps.textContent = t('abnormalIps', { n: stats.blockedIps.size });
+    setText(cntScanner, String(stats.scannerCount));
+    setText(cntRateFlood, String(stats.rateFloodCount));
+    setText(cntAiBot, String(stats.aiBotCount));
+    setText(cntWafBlock, String(stats.wafBlockCount));
+    setText(threatBlockedIps, t('abnormalIps', { n: stats.blockedIps.size }));
 
-    threatBanner.className = 'threat-banner';
-    if (stats.globalLevel === 'CRITICAL') {
-      threatBanner.classList.add('threat-banner--critical');
-      threatGlobalLevel.textContent = t('levelCritical');
-    } else if (stats.globalLevel === 'HIGH') {
-      threatBanner.classList.add('threat-banner--high');
-      threatGlobalLevel.textContent = t('levelHigh');
-    } else if (stats.globalLevel === 'ELEVATED') {
-      threatBanner.classList.add('threat-banner--elevated');
-      threatGlobalLevel.textContent = t('levelElevated');
-    } else {
-      threatGlobalLevel.textContent = t('levelNormal');
+    const levelKey = `${getLocale()}:${stats.globalLevel}`;
+    if (levelKey !== lastThreatLevel) {
+      lastThreatLevel = levelKey;
+      threatBanner.className = 'threat-banner';
+      if (stats.globalLevel === 'CRITICAL') {
+        threatBanner.classList.add('threat-banner--critical');
+        setText(threatGlobalLevel, t('levelCritical'));
+      } else if (stats.globalLevel === 'HIGH') {
+        threatBanner.classList.add('threat-banner--high');
+        setText(threatGlobalLevel, t('levelHigh'));
+      } else if (stats.globalLevel === 'ELEVATED') {
+        threatBanner.classList.add('threat-banner--elevated');
+        setText(threatGlobalLevel, t('levelElevated'));
+      } else {
+        setText(threatGlobalLevel, t('levelNormal'));
+      }
     }
 
     for (const child of feedList.children) {
       const li = child as HTMLLIElement;
       const badge = li.querySelector('.feed-item__ttl') as HTMLElement | null;
-      if (!badge) continue;
+      if (!badge || badge.classList.contains('is-expired')) continue;
       const ts = Number(li.dataset.eventTs || 0);
       const persistent = li.dataset.persistent === '1';
       updateTtlBadge(badge, ts, persistent, nowMs);
@@ -920,10 +979,12 @@ function main(): void {
     }
 
     renderBurstList(nowMs);
-    drawSparkline();
+    if (sparklineDirty) {
+      drawSparkline();
+    }
   }
 
-  const uiTimer = window.setInterval(() => refreshPeriodicUI(Date.now()), 500);
+  const uiTimer = window.setInterval(() => refreshPeriodicUI(Date.now()), 1000);
 
   // 语言切换实时重绘全部文本与动态数据列表（支持 auto 跟随浏览器系统语言）
   langSelect.addEventListener('change', () => {
@@ -935,6 +996,9 @@ function main(): void {
       serverNode = resolvePreviewServerByEnv();
       globe.updateServerNode(serverNode);
     }
+    lastBurstSignature = '';
+    lastThreatLevel = '';
+    sparklineDirty = true;
     renderTierLegend();
     syncHudClock(Date.now(), true);
     syncServerLabels();
@@ -942,7 +1006,7 @@ function main(): void {
     feedController.refreshLocalizedStatus();
     apply24hArcsToGlobe();
     if (lastMetricsSnapshot) updateServerMetricsUI(lastMetricsSnapshot, false);
-    btnPauseFeed.textContent = feedPaused ? t('btnResume') : t('btnPause');
+    setText(btnPauseFeed, feedPaused ? t('btnResume') : t('btnPause'));
     rebuildFeedList();
     refreshPeriodicUI(Date.now());
   });
@@ -954,6 +1018,16 @@ function main(): void {
 
   toggleRotate.addEventListener('change', () => {
     globe.setAutoRotate(toggleRotate.checked);
+  });
+
+  const dirFilterBtns = document.querySelectorAll<HTMLButtonElement>('[data-dir-filter]');
+  dirFilterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      directionFilter = (btn.dataset.dirFilter as DirectionFilter) || 'all';
+      dirFilterBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+      globe.setDirectionFilter(directionFilter);
+      rebuildFeedList();
+    });
   });
 
   const intensityBtns = document.querySelectorAll<HTMLButtonElement>('[data-intensity]');

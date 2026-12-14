@@ -257,6 +257,9 @@ export class TrafficFeedController {
           country: seed.country,
           asn: seed.asn,
           bytes: 1200 + Math.floor(Math.random() * 4800),
+          rxBytes: 1200 + Math.floor(Math.random() * 4800),
+          txBytes: 420,
+          direction: 'inbound',
           method: 'GET',
           path,
           status: 403,
@@ -268,6 +271,7 @@ export class TrafficFeedController {
         };
       }
       if (roll < 0.68) {
+        const b = 65_000 + Math.floor(Math.random() * 360_000);
         return {
           id: `sim-${seq++}`,
           ts: now,
@@ -277,7 +281,10 @@ export class TrafficFeedController {
           city,
           country: seed.country,
           asn: seed.asn,
-          bytes: 65_000 + Math.floor(Math.random() * 360_000),
+          bytes: b,
+          rxBytes: b,
+          txBytes: 512,
+          direction: 'inbound',
           method: 'POST',
           path: '/api/v1/telemetry/diagnostics',
           status: 429,
@@ -290,6 +297,7 @@ export class TrafficFeedController {
       }
       const bots = ['GPTBot/1.2', 'ClaudeBot/1.0', 'Bytespider', 'PerplexityBot/1.0'];
       const ua = bots[Math.floor(Math.random() * bots.length)];
+      const botB = 4200 + Math.floor(Math.random() * 14_000);
       return {
         id: `sim-${seq++}`,
         ts: now,
@@ -299,7 +307,10 @@ export class TrafficFeedController {
         city,
         country: seed.country,
         asn: seed.asn,
-        bytes: 4200 + Math.floor(Math.random() * 14_000),
+        bytes: botB,
+        rxBytes: botB,
+        txBytes: 380,
+        direction: 'inbound',
         method: 'GET',
         path: '/docs',
         status: 403,
@@ -312,7 +323,10 @@ export class TrafficFeedController {
     }
 
     const roll = Math.random();
-    if (roll < 0.3) {
+    if (roll < 0.28) {
+      // 发送数据 (服务器 -> 客户端)：配置/版本下发
+      const tx = 1400 + Math.floor(Math.random() * 34_000);
+      const rx = 420 + Math.floor(Math.random() * 680);
       return {
         id: `sim-${seq++}`,
         ts: now,
@@ -322,7 +336,10 @@ export class TrafficFeedController {
         city,
         country: seed.country,
         asn: seed.asn,
-        bytes: 800 + Math.floor(Math.random() * 32_000),
+        bytes: tx,
+        rxBytes: rx,
+        txBytes: tx,
+        direction: 'outbound',
         method: 'GET',
         path: Math.random() < 0.6 ? '/api/v1/version.json' : '/api/v1/health',
         status: 200,
@@ -331,7 +348,10 @@ export class TrafficFeedController {
         threatLevel: 'none',
       };
     }
-    if (roll < 0.65) {
+    if (roll < 0.56) {
+      // 接收数据 (客户端 -> 服务器)：遥测上报
+      const rx = 70_000 + Math.floor(Math.random() * 780_000);
+      const tx = 1800 + Math.floor(Math.random() * 6400);
       return {
         id: `sim-${seq++}`,
         ts: now,
@@ -341,16 +361,22 @@ export class TrafficFeedController {
         city,
         country: seed.country,
         asn: seed.asn,
-        bytes: 70_000 + Math.floor(Math.random() * 780_000),
+        bytes: rx,
+        rxBytes: rx,
+        txBytes: tx,
+        direction: 'inbound',
         method: 'POST',
-        path: Math.random() < 0.6 ? '/api/v1/telemetry/report' : '/api/v1/config/manifest',
+        path: '/api/v1/telemetry/report',
         status: 200,
         ua: 'AppClient/2.4 (Android 14)',
         persistent: false,
         threatLevel: 'none',
       };
     }
-    if (roll < 0.87) {
+    if (roll < 0.82) {
+      // 发送数据 (服务器 -> 客户端)：大资源/模块下发
+      const tx = 1_100_000 + Math.floor(Math.random() * 3_500_000);
+      const rx = 860 + Math.floor(Math.random() * 1400);
       return {
         id: `sim-${seq++}`,
         ts: now,
@@ -360,7 +386,10 @@ export class TrafficFeedController {
         city,
         country: seed.country,
         asn: seed.asn,
-        bytes: 1_100_000 + Math.floor(Math.random() * 3_500_000),
+        bytes: tx,
+        rxBytes: rx,
+        txBytes: tx,
+        direction: 'outbound',
         method: 'GET',
         path: '/assets/module-arm64.bin',
         status: 200,
@@ -369,6 +398,9 @@ export class TrafficFeedController {
         threatLevel: 'none',
       };
     }
+    // 接收数据 (客户端 -> 服务器)：大包上传
+    const rx = 6_200_000 + Math.floor(Math.random() * 6_300_000);
+    const tx = 2400 + Math.floor(Math.random() * 4800);
     return {
       id: `sim-${seq++}`,
       ts: now,
@@ -378,7 +410,10 @@ export class TrafficFeedController {
       city,
       country: seed.country,
       asn: seed.asn,
-      bytes: 6_200_000 + Math.floor(Math.random() * 6_300_000),
+      bytes: rx,
+      rxBytes: rx,
+      txBytes: tx,
+      direction: 'inbound',
       method: 'POST',
       path: '/api/v1/upload',
       status: 200,
@@ -438,6 +473,9 @@ export class TrafficFeedController {
       country: String(obj.country ?? '--'),
       asn: obj.asn ? String(obj.asn) : undefined,
       bytes: Math.max(0, Number(obj.bytes ?? 0)),
+      rxBytes: obj.rxBytes !== undefined ? Math.max(0, Number(obj.rxBytes)) : undefined,
+      txBytes: obj.txBytes !== undefined ? Math.max(0, Number(obj.txBytes)) : undefined,
+      direction: obj.direction === 'inbound' || obj.direction === 'outbound' ? obj.direction : undefined,
       method: String(obj.method ?? 'GET'),
       path: String(obj.path ?? '/'),
       status: Number(obj.status ?? 200),

@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" translate="no" class="notranslate">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <meta name="google" content="notranslate" />
     <title>Traffic Globe · 3D 服务器实时流量与安全态势监控</title>
   </head>
-  <body>
+  <body translate="no" class="notranslate">
     <div id="app" class="noc-shell">
       <!-- 全屏 3D 地球渲染画布 -->
       <div id="globe-stage" class="globe-stage" aria-label="3D Server Traffic Globe"></div>
@@ -48,8 +49,8 @@
               <strong class="kpi-value" id="kpi-live-arcs">0</strong>
             </div>
             <div class="kpi-cell">
-              <span class="kpi-label" data-i18n="kpiThroughput">实时入站</span>
-              <strong class="kpi-value" id="kpi-throughput">0.00 Mbps</strong>
+              <span class="kpi-label" data-i18n="kpiThroughput">实时收发</span>
+              <strong class="kpi-value" id="kpi-throughput">↓0.0 / ↑0.0 Mbps</strong>
             </div>
             <div class="kpi-cell" id="kpi-threat-cell">
               <span class="kpi-label" data-i18n="kpiThreats1m">近 1m 威胁</span>
@@ -168,6 +169,15 @@
             <input type="checkbox" switch id="toggle-rotate" checked />
           </label>
 
+          <div class="dir-controls">
+            <span class="sim-controls__label" data-i18n="dirFilterLabel">弧线方向</span>
+            <div class="segmented" role="group">
+              <button type="button" class="segmented__btn is-active" data-dir-filter="all" data-i18n="dirAll">双向</button>
+              <button type="button" class="segmented__btn" data-dir-filter="inbound" data-i18n="dirInbound">↓ 接收</button>
+              <button type="button" class="segmented__btn" data-dir-filter="outbound" data-i18n="dirOutbound">↑ 发送</button>
+            </div>
+          </div>
+
           <div class="sim-controls" id="sim-intensity-wrap">
             <span class="sim-controls__label" data-i18n="simIntensityLabel">仿真密度</span>
             <div class="sim-controls__right">
@@ -191,11 +201,31 @@
           <div class="section-divider"></div>
 
           <div class="section-header section-header--compact">
-            <h3 class="subsection-title" data-i18n="secLegend">流量分级与 60s 衰减</h3>
+            <h3 class="subsection-title" data-i18n="secLegend">双向流量图例与 60s 衰减</h3>
             <span class="section-tag">≤ 60s</span>
           </div>
 
-          <ul class="tier-legend" id="tier-legend"></ul>
+          <ul class="dir-legend" id="dir-legend">
+            <li class="dir-legend__item">
+              <span class="dir-legend__swatches">
+                <i style="background:#38bdf8"></i><i style="background:#818cf8"></i><i style="background:#c084fc"></i>
+              </span>
+              <span class="dir-legend__text" data-i18n="legendInbound">接收 · IP → 服务器 (浅→深按流量增大)</span>
+            </li>
+            <li class="dir-legend__item">
+              <span class="dir-legend__swatches">
+                <i style="background:#2dd4bf"></i><i style="background:#34d399"></i><i style="background:#f59e0b"></i><i style="background:#fb923c"></i>
+              </span>
+              <span class="dir-legend__text" data-i18n="legendOutbound">发送 · 服务器 → IP (绿→橙按流量增大)</span>
+            </li>
+            <li class="dir-legend__item">
+              <span class="dir-legend__swatches">
+                <i style="background:#f43f5e"></i>
+              </span>
+              <span class="dir-legend__text" data-i18n="legendThreat">威胁 / WAF / 扫描 / 429 拦截</span>
+            </li>
+          </ul>
+          <ul class="tier-legend" id="tier-legend" hidden></ul>
 
           <div class="decay-strip" aria-hidden="true">
             <span style="--a: 1" title="0–10s: 100%"><i>0-10s</i></span>
@@ -216,7 +246,7 @@
           <div class="threat-banner" id="threat-banner">
             <div class="threat-banner__left">
               <span class="threat-banner__kicker" data-i18n="threatKicker">安全态势</span>
-              <strong class="threat-banner__level" id="threat-global-level">正常 · NORMAL</strong>
+              <strong class="threat-banner__level" id="threat-global-level">正常</strong>
             </div>
             <span class="threat-banner__ips" id="threat-blocked-ips">0</span>
           </div>

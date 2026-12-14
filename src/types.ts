@@ -2,6 +2,8 @@ import { dict, getLocale, t, type LocaleCode } from './i18n';
 
 export type ThreatLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
 
+export type TrafficDirection = 'inbound' | 'outbound';
+
 export type TrafficTierKey = 'small' | 'medium' | 'large' | 'xlarge' | 'threat';
 
 export interface ServerNode {
@@ -39,6 +41,9 @@ export interface TrafficEvent {
   country: string;
   asn?: string;
   bytes: number;
+  rxBytes?: number; // 入站/接收字节数 (Client -> Server)
+  txBytes?: number; // 出站/发送字节数 (Server -> Client)
+  direction?: TrafficDirection;
   method: string;
   path: string;
   status: number;
@@ -203,6 +208,62 @@ export function classifyTrafficTier(bytes: number, threatLevel: ThreatLevel): Ti
   if (bytes >= 1024 * 1024) return TRAFFIC_TIERS.large;
   if (bytes >= 50 * 1024) return TRAFFIC_TIERS.medium;
   return TRAFFIC_TIERS.small;
+}
+
+export function resolveEventDirection(ev: TrafficEvent): TrafficDirection {
+  if (ev.direction === 'inbound' || ev.direction === 'outbound') return ev.direction;
+  if (ev.threatLevel === 'high' || ev.threatLevel === 'critical') return 'inbound';
+  if ((ev.rxBytes ?? 0) > (ev.txBytes ?? 0)) return 'inbound';
+  return ev.method === 'POST' || ev.method === 'PUT' || ev.method === 'PATCH' ? 'inbound' : 'outbound';
+}
+
+export interface ArcVisualStyle {
+  direction: TrafficDirection;
+  tierKey: TrafficTierKey;
+  hex: string;
+  colorInt: number;
+  pulseColorInt: number;
+  arcRadius: number;
+}
+
+/** 根据方向（接收/发送）、流量大小与威胁等级决定 3D 弧线颜色、脉冲色与粗细 */
+export function resolveArcVisualStyle(ev: TrafficEvent): ArcVisualStyle {
+  const direction = resolveEventDirection(ev);
+  const tier = classifyTrafficTier(ev.bytes, ev.threatLevel);
+  if (tier.key === 'threat') {
+    return {
+      direction: 'inbound',
+      tierKey: 'threat',
+      hex: '#f43f5e',
+      colorInt: 0xf43f5e,
+      pulseColorInt: 0xffb4c2,
+      arcRadius: tier.arcRadius,
+    };
+  }
+  if (direction === 'outbound') {
+    // 发送数据（服务器 → 客户端）：翠绿 → 琥珀金 → 暖橙
+    if (tier.key === 'xlarge') {
+      return { direction, tierKey: tier.key, hex: '#fb923c', colorInt: 0xfb923c, pulseColorInt: 0xffedd5, arcRadius: tier.arcRadius };
+    }
+    if (tier.key === 'large') {
+      return { direction, tierKey: tier.key, hex: '#f59e0b', colorInt: 0xf59e0b, pulseColorInt: 0xfef3c7, arcRadius: tier.arcRadius };
+    }
+    if (tier.key === 'medium') {
+      return { direction, tierKey: tier.key, hex: '#34d399', colorInt: 0x34d399, pulseColorInt: 0xd1fae5, arcRadius: tier.arcRadius };
+    }
+    return { direction, tierKey: tier.key, hex: '#2dd4bf', colorInt: 0x2dd4bf, pulseColorInt: 0xccfbf1, arcRadius: tier.arcRadius };
+  }
+  // 接收数据（客户端 → 服务器）：天青 → 湛蓝 → 靛紫
+  if (tier.key === 'xlarge') {
+    return { direction, tierKey: tier.key, hex: '#c084fc', colorInt: 0xc084fc, pulseColorInt: 0xf3e8ff, arcRadius: tier.arcRadius };
+  }
+  if (tier.key === 'large') {
+    return { direction, tierKey: tier.key, hex: '#818cf8', colorInt: 0x818cf8, pulseColorInt: 0xe0e7ff, arcRadius: tier.arcRadius };
+  }
+  if (tier.key === 'medium') {
+    return { direction, tierKey: tier.key, hex: '#60a5fa', colorInt: 0x60a5fa, pulseColorInt: 0xdbeafe, arcRadius: tier.arcRadius };
+  }
+  return { direction, tierKey: tier.key, hex: '#38bdf8', colorInt: 0x38bdf8, pulseColorInt: 0xe0f2fe, arcRadius: tier.arcRadius };
 }
 
 export function classify24hTier(totalBytes: number, threatCount: number, maxThreat: ThreatLevel): TierStyle {

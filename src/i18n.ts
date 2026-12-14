@@ -74,6 +74,16 @@ export interface I18nDict {
   simSurge: string;
   btnDrill: string;
   btnDrillTitle: string;
+  dirFilterLabel: string;
+  dirAll: string;
+  dirInbound: string;
+  dirOutbound: string;
+  legendInbound: string;
+  legendOutbound: string;
+  legendThreat: string;
+  tipDirection: string;
+  tipDirInbound: string;
+  tipDirOutbound: string;
   secLegend: string;
   fadeCaption: string;
   // Traffic tiers
@@ -218,7 +228,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     statusSseMissingUrl: '请填写有效的 SSE 地址',
     statusReconnecting: '{sec}s 后尝试第 {n} 次重连...',
     kpiLiveArcs: '活跃连接 (60s)',
-    kpiThroughput: '实时入站',
+    kpiThroughput: '实时收发',
     kpiThreats1m: '近 1m 威胁',
     kpi24hNodes: '24h 源区域',
     btnFocusServer: '聚焦源站',
@@ -250,7 +260,17 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     simSurge: '高峰',
     btnDrill: '演练脉冲',
     btnDrillTitle: '发送一波模拟威胁流量以预览告警效果',
-    secLegend: '流量分级与 60s 衰减',
+    dirFilterLabel: '弧线方向',
+    dirAll: '双向',
+    dirInbound: '↓ 接收',
+    dirOutbound: '↑ 发送',
+    legendInbound: '接收 · IP → 服务器（天青→靛紫）',
+    legendOutbound: '发送 · 服务器 → IP（翠绿→暖橙）',
+    legendThreat: '威胁拦截 · WAF / 扫描 / 429',
+    tipDirection: '传输方向',
+    tipDirInbound: '↓ 接收数据 (客户端 → 服务器)',
+    tipDirOutbound: '↑ 发送数据 (服务器 → 客户端)',
+    secLegend: '双向流量图例与 60s 衰减',
     fadeCaption: '单次非持续请求在 60 秒内按 5 段透明度平滑淡出直至消失',
     tierSmall: '轻量请求',
     tierMedium: '常规业务',
@@ -265,10 +285,10 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     fadeS4: '40–52s (26%)',
     fadeS5: '52–60s (10%→0)',
     threatKicker: '安全态势',
-    levelNormal: '正常 · NORMAL',
-    levelElevated: '轻度关注 · ELEVATED',
-    levelHigh: '威胁升高 · HIGH',
-    levelCritical: '高频拦截 · CRITICAL',
+    levelNormal: '正常',
+    levelElevated: '轻度关注',
+    levelHigh: '威胁升高',
+    levelCritical: '高危告警',
     abnormalIps: '{n} 个异常源 IP',
     chipScanner: '敏感扫描',
     chipRateFlood: '429 洪峰',
@@ -383,7 +403,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     statusSseMissingUrl: '請填寫有效的 SSE 位址',
     statusReconnecting: '{sec}s 後嘗試第 {n} 次重連...',
     kpiLiveArcs: '活躍連線 (60s)',
-    kpiThroughput: '即時入站',
+    kpiThroughput: '即時收發',
     kpiThreats1m: '近 1m 威脅',
     kpi24hNodes: '24h 來源區',
     btnFocusServer: '聚焦源站',
@@ -415,7 +435,17 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     simSurge: '高峰',
     btnDrill: '演練脈衝',
     btnDrillTitle: '發送一波模擬威脅流量以預覽告警效果',
-    secLegend: '流量分級與 60s 衰減',
+    dirFilterLabel: '弧線方向',
+    dirAll: '雙向',
+    dirInbound: '↓ 接收',
+    dirOutbound: '↑ 傳送',
+    legendInbound: '接收 · IP → 伺服器（天青→靛紫）',
+    legendOutbound: '傳送 · 伺服器 → IP（翠綠→暖橙）',
+    legendThreat: '威脅攔截 · WAF / 掃描 / 429',
+    tipDirection: '傳輸方向',
+    tipDirInbound: '↓ 接收資料 (用戶端 → 伺服器)',
+    tipDirOutbound: '↑ 傳送資料 (伺服器 → 用戶端)',
+    secLegend: '雙向流量圖例與 60s 衰減',
     fadeCaption: '單次非持續請求於 60 秒內按 5 段透明度平滑淡出直至消失',
     tierSmall: '輕量請求',
     tierMedium: '常規業務',
@@ -430,10 +460,10 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     fadeS4: '40–52s (26%)',
     fadeS5: '52–60s (10%→0)',
     threatKicker: '安全態勢',
-    levelNormal: '正常 · NORMAL',
-    levelElevated: '輕度關注 · ELEVATED',
-    levelHigh: '威脅升高 · HIGH',
-    levelCritical: '高頻攔截 · CRITICAL',
+    levelNormal: '正常',
+    levelElevated: '輕度關注',
+    levelHigh: '威脅升高',
+    levelCritical: '高危告警',
     abnormalIps: '{n} 個異常源 IP',
     chipScanner: '敏感掃描',
     chipRateFlood: '429 洪峰',
@@ -548,7 +578,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     statusSseMissingUrl: 'Enter a valid SSE endpoint URL',
     statusReconnecting: 'Reconnecting in {sec}s (attempt #{n})...',
     kpiLiveArcs: 'Active (60s)',
-    kpiThroughput: 'Inbound',
+    kpiThroughput: 'Rx / Tx',
     kpiThreats1m: 'Threats (1m)',
     kpi24hNodes: '24h Origins',
     btnFocusServer: 'Origin',
@@ -580,7 +610,17 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     simSurge: 'Peak',
     btnDrill: 'Test Burst',
     btnDrillTitle: 'Trigger a simulated threat burst to preview alerts',
-    secLegend: 'Traffic Scale & 60s Decay',
+    dirFilterLabel: 'Arc Flow',
+    dirAll: 'Both',
+    dirInbound: '↓ Rx',
+    dirOutbound: '↑ Tx',
+    legendInbound: 'Receive · IP → Origin (Blue–Violet)',
+    legendOutbound: 'Send · Origin → IP (Green–Orange)',
+    legendThreat: 'Threat / WAF / Scan / 429 Block',
+    tipDirection: 'Direction',
+    tipDirInbound: '↓ Receive (Client → Origin)',
+    tipDirOutbound: '↑ Send (Origin → Client)',
+    secLegend: 'Bidirectional Scale & 60s Decay',
     fadeCaption: 'Transient arcs fade smoothly across 5 opacity stages over 60s',
     tierSmall: 'Light',
     tierMedium: 'Standard',
@@ -713,7 +753,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     statusSseMissingUrl: '有効な SSE アドレスを入力してください',
     statusReconnecting: '{sec}秒後に再接続します ({n}回目)...',
     kpiLiveArcs: '稼働通信 (60s)',
-    kpiThroughput: '受信帯域',
+    kpiThroughput: '送受信',
     kpiThreats1m: '直近1m脅威',
     kpi24hNodes: '24h 発信元',
     btnFocusServer: 'サーバーへ',
@@ -745,7 +785,17 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     simSurge: '高負荷',
     btnDrill: 'テスト波',
     btnDrillTitle: '模擬的な脅威トラフィックを発生させて表示を確認',
-    secLegend: '通信量区分と60秒減衰',
+    dirFilterLabel: '通信方向',
+    dirAll: '双方向',
+    dirInbound: '↓ 受信',
+    dirOutbound: '↑ 送信',
+    legendInbound: '受信 · IP → サーバー（青〜紫）',
+    legendOutbound: '送信 · サーバー → IP（緑〜橙）',
+    legendThreat: '脅威 / WAF / 走査 / 429 遮断',
+    tipDirection: '方向',
+    tipDirInbound: '↓ 受信データ (クライアント → サーバー)',
+    tipDirOutbound: '↑ 送信データ (サーバー → クライアント)',
+    secLegend: '双方向トラフィックと60秒減衰',
     fadeCaption: '単発通信は60秒かけて5段階の透明度で滑らかにフェードアウトします',
     tierSmall: '軽量通信',
     tierMedium: '通常通信',
@@ -760,10 +810,10 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     fadeS4: '40–52s (26%)',
     fadeS5: '52–60s (10%→0)',
     threatKicker: 'セキュリティ状況',
-    levelNormal: '正常 · NORMAL',
-    levelElevated: '注意 · ELEVATED',
-    levelHigh: '警戒 · HIGH',
-    levelCritical: '高脅威 · CRITICAL',
+    levelNormal: '正常',
+    levelElevated: '注意',
+    levelHigh: '警戒',
+    levelCritical: '高脅威',
     abnormalIps: '異常 IP {n} 件',
     chipScanner: 'スキャン',
     chipRateFlood: '429 過多',
@@ -1000,7 +1050,8 @@ export function applyStaticDomI18n(root: ParentNode = document): void {
   root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((node) => {
     const key = node.dataset.i18n as Exclude<keyof I18nDict, 'weekdays'>;
     if (key && key in DICTS[currentLocale]) {
-      node.textContent = DICTS[currentLocale][key] as string;
+      const next = DICTS[currentLocale][key] as string;
+      if (node.textContent !== next) node.textContent = next;
     }
   });
   root.querySelectorAll<HTMLElement>('[data-i18n-placeholder]').forEach((node) => {
