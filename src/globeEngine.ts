@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createEarthTextures } from './globeTexture';
 import {
+  applyDeterministicIpSpread,
   classify24hTier,
   computeOneMinuteFade,
+  ipSubnetKey,
   resolveArcVisualStyle,
   type Aggregate24hArc,
   type ServerNode,
@@ -892,6 +894,83 @@ export class GlobeEngine {
   public focusInspectedArc(): void {
     if (this.pinnedArc) {
       this.focusArcMidpoint(this.pinnedArc.target.lat, this.pinnedArc.target.lon);
+    }
+  }
+
+  /** 当服务端 geo_update 或公开 IP 情报接口返回更精准城市坐标时，实时迁移活跃弧线与高亮聚焦弧线的落点 */
+  public relocateIp(
+    ip: string,
+    baseLat: number,
+    baseLon: number,
+    city: string,
+    country: string,
+    prefix?: string,
+    refocusPinned = true,
+  ): void {
+    const matchIp = (candIp: string): boolean => {
+      if (candIp === ip) return true;
+      if (prefix && ipSubnetKey(candIp) === prefix) return true;
+      return false;
+    };
+
+    for (let i = 0; i < this.liveArcs.length; i++) {
+      const item = this.liveArcs[i];
+      if (!matchIp(item.event.ip)) continue;
+      const spread = applyDeterministicIpSpread(item.event.ip, baseLat, baseLon, 0.03, 0.13);
+      const moved = Math.abs(spread.lat - item.event.lat) + Math.abs(spread.lon - item.event.lon);
+      item.event.city = city || item.event.city;
+      item.event.country = country || item.event.country;
+      if (moved < 0.04) continue;
+
+      item.event.lat = spread.lat;
+      item.event.lon = spread.lon;
+      const newCurve =
+        item.direction === 'outbound'
+          ? buildArcCurve(this.serverNode.lat, this.serverNode.lon, spread.lat, spread.lon, 0.028)
+          : buildArcCurve(spread.lat, spread.lon, this.serverNode.lat, this.serverNode.lon, 0);
+      const style = resolveArcVisualStyle(item.event);
+      const newGeo = new THREE.TubeGeometry(newCurve, 22, style.arcRadius, 4, false);
+      const newTotal = newGeo.index ? newGeo.index.count : 0;
+      if (!item.fullyGrown) {
+        newGeo.setDrawRange(0, newTotal);
+        item.fullyGrown = true;
+      }
+      const oldGeo = item.tube.geometry;
+      item.tube.geometry = newGeo;
+      oldGeo.dispose();
+      item.curve = newCurve;
+      item.totalIndices = newTotal;
+      latLonToVector3(spread.lat, spread.lon, EARTH_RADIUS + 0.005, item.originPos);
+      item.originDir.copy(item.originPos).normalize();
+      item.originQuat.copy(createOrientQuaternion(item.originPos));
+    }
+
+    for (let i = 0; i < this.pendingEvents.length; i++) {
+      const ev = this.pendingEvents[i];
+      if (!matchIp(ev.ip)) continue;
+      const spread = applyDeterministicIpSpread(ev.ip, baseLat, baseLon, 0.03, 0.13);
+      ev.lat = spread.lat;
+      ev.lon = spread.lon;
+      if (city) ev.city = city;
+      if (country) ev.country = country;
+    }
+
+    if (this.pinnedArc && matchIp(this.pinnedArc.target.ip)) {
+      const cur = this.pinnedArc.target;
+      const spread = applyDeterministicIpSpread(cur.ip, baseLat, baseLon, 0.025, 0.11);
+      const moved = Math.abs(spread.lat - cur.lat) + Math.abs(spread.lon - cur.lon);
+      if (moved >= 0.08) {
+        this.inspectArc(
+          {
+            ...cur,
+            lat: spread.lat,
+            lon: spread.lon,
+            city: city || cur.city,
+            country: country || cur.country,
+          },
+          refocusPinned,
+        );
+      }
     }
   }
 

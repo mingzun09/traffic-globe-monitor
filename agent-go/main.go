@@ -412,6 +412,24 @@ func cmdServe(args []string) {
 		node, agg24h, sampler, geo, cfm, &udpCounter,
 	)
 
+	// 异步高精度 GeoIP 解析完成后，实时向前端推送 geo_update，把已出现的弧线校正到真实城市坐标
+	geo.SetOnResolve(func(ip, prefix string, entry geoEntry) {
+		if hub != nil && hub.ActiveClientCount() > 0 {
+			jLat, jLon := deterministicMicroOffset(ip, entry.Lat)
+			hub.BroadcastJSON(map[string]any{
+				"type":    "geo_update",
+				"ip":      ip,
+				"prefix":  prefix,
+				"lat":     entry.Lat + jLat,
+				"lon":     entry.Lon + jLon,
+				"baseLat": entry.Lat,
+				"baseLon": entry.Lon,
+				"city":    entry.City,
+				"country": entry.Country,
+			}, "geo_update", false)
+		}
+	})
+
 	// 1. 启动 UDP Syslog 接收器（零落盘，复用缓冲片）
 	udpAddr := fmt.Sprintf("%s:%d", udpHost, udpPort)
 	pc, err := net.ListenPacket("udp4", udpAddr)

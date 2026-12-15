@@ -70,6 +70,76 @@ export interface Aggregate24hArc {
   topPath: string;
 }
 
+export interface GeoUpdateMessage {
+  ip: string;
+  prefix?: string;
+  lat: number;
+  lon: number;
+  baseLat?: number;
+  baseLon?: number;
+  city: string;
+  country: string;
+}
+
+function fnv32(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/** 将 IPv4 归一化为 /24、IPv6 归一化为 /48，与 Go 采集端子网前缀键保持一致 */
+export function ipSubnetKey(rawIp: string): string {
+  const ip = rawIp.trim().toLowerCase();
+  if (!ip) return '';
+  if (ip.includes('.')) {
+    const parts = ip.split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+    return ip;
+  }
+  if (ip.includes(':')) {
+    // 展开缩写 IPv6 取前 3 组 (48-bit)
+    const [leftRaw, rightRaw] = ip.split('::');
+    const left = leftRaw ? leftRaw.split(':').filter(Boolean) : [];
+    const right = rightRaw ? rightRaw.split(':').filter(Boolean) : [];
+    const missing = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0;
+    const full = [...left, ...new Array<string>(missing).fill('0'), ...right]
+      .slice(0, 8)
+      .map((g) => g.padStart(4, '0'));
+    if (full.length >= 3) return `${full[0]}:${full[1]}:${full[2]}::/48`;
+  }
+  return ip;
+}
+
+/**
+ * 基于精确 IP 做黄金角余弦校正微散列（默认 3.5~14 km 同城范围）：
+ * - 同一 IP 始终稳定落在同一精确点位；
+ * - 同城不同 IP 均匀分散在都会区域内，彻底杜绝多 IP 重叠在单像素。
+ */
+export function applyDeterministicIpSpread(
+  ip: string,
+  baseLat: number,
+  baseLon: number,
+  minDeg = 0.032,
+  maxDeg = 0.135,
+): { lat: number; lon: number } {
+  const h1 = fnv32(ip);
+  const h2 = fnv32(`tgm-lon:${ip}`);
+  const u1 = h1 / 4294967295;
+  const u2 = h2 / 4294967295;
+  const r = minDeg + (maxDeg - minDeg) * Math.sqrt(u1);
+  const theta = u2 * Math.PI * 2;
+  const dLat = r * Math.sin(theta);
+  const cosLat = Math.max(0.28, Math.cos((baseLat * Math.PI) / 180));
+  const dLon = (r * Math.cos(theta)) / cosLat;
+  return {
+    lat: Math.max(-85, Math.min(85, baseLat + dLat)),
+    lon: Math.max(-180, Math.min(180, baseLon + dLon)),
+  };
+}
+
 export interface FeedConfig {
   mode: 'sim' | 'ws' | 'sse';
   endpoint: string;

@@ -14,6 +14,7 @@ import {
 import { buildPublicIpLinks, lookupPublicIpIntel, type IpIntelRecord } from './ipIntel';
 import { ThreatDetector } from './threatDetector';
 import {
+  applyDeterministicIpSpread,
   classifyTrafficTier,
   computeOneMinuteFade,
   decodeConnectionKey,
@@ -26,12 +27,14 @@ import {
   formatTimeOnly,
   getTierLabel,
   getTierRange,
+  ipSubnetKey,
   resolveArcVisualStyle,
   resolveEventDirection,
   resolvePreviewServerByEnv,
   TRAFFIC_TIERS,
   type Aggregate24hArc,
   type FeedConfig,
+  type GeoUpdateMessage,
   type ServerMetrics,
   type ServerNode,
   type ThreatLevel,
@@ -598,7 +601,17 @@ function main(): void {
   }
 
   function mergeInto24h(ev: TrafficEvent): void {
-    const key = `${ev.city}-${ev.country}`;
+    const cityNorm = (ev.city || '').trim();
+    const isGenericCity =
+      !cityNorm ||
+      cityNorm === 'Unknown' ||
+      cityNorm === 'Resolving' ||
+      cityNorm === ev.country ||
+      cityNorm === 'China' ||
+      cityNorm === 'United States';
+    const key = isGenericCity
+      ? `${ev.lat.toFixed(1)},${ev.lon.toFixed(1)}-${ev.country}`
+      : `${cityNorm}-${ev.country}`;
     const existing = history24hMap.get(key);
     const isThreat = ev.threatLevel === 'high' || ev.threatLevel === 'critical';
     if (existing) {
@@ -885,6 +898,15 @@ function main(): void {
         if (ctrl.signal.aborted || !activeInspect || activeInspect.key !== targetKey) return;
         activeInspect.intel = intel;
         activeInspect.loading = false;
+        // 若公开情报源返回更高精度的真实物理坐标（偏差 >0.22°），立即同步迁移 3D 弧线与列表城市
+        if (intel.status === 'ok' && typeof intel.lat === 'number' && typeof intel.lon === 'number') {
+          const delta = Math.abs(intel.lat - activeInspect.target.lat) + Math.abs(intel.lon - activeInspect.target.lon);
+          const resolvedCity = intel.city || intel.region || activeInspect.target.city;
+          const resolvedCountry = intel.countryCode || activeInspect.target.country;
+          if (delta > 0.22) {
+            applyGeoRefinement(activeInspect.target.ip, intel.lat, intel.lon, resolvedCity, resolvedCountry, undefined, true);
+          }
+        }
         renderInspectorContent();
       })
       .catch(() => {
@@ -893,6 +915,53 @@ function main(): void {
         activeInspect.loading = false;
         renderInspectorContent();
       });
+  }
+
+  /** 将服务端 geo_update 或公开 IP 情报接口查到的高精度坐标实时回写至 3D 弧线、高频列表与事件缓存 */
+  function applyGeoRefinement(
+    ip: string,
+    baseLat: number,
+    baseLon: number,
+    city: string,
+    country: string,
+    prefix?: string,
+    refocusPinned = false,
+  ): void {
+    const matchIp = (cand: string): boolean => cand === ip || Boolean(prefix && ipSubnetKey(cand) === prefix);
+    globe.relocateIp(ip, baseLat, baseLon, city, country, prefix, refocusPinned);
+
+    let burstChanged = false;
+    for (const [bIp, rec] of ipBurstMap) {
+      if (!matchIp(bIp)) continue;
+      const spread = applyDeterministicIpSpread(bIp, baseLat, baseLon, 0.03, 0.13);
+      rec.lat = spread.lat;
+      rec.lon = spread.lon;
+      if (city) rec.city = city;
+      if (country) rec.country = country;
+      burstChanged = true;
+    }
+
+    for (let i = 0; i < recentEvents.length; i++) {
+      const ev = recentEvents[i];
+      if (!matchIp(ev.ip)) continue;
+      const spread = applyDeterministicIpSpread(ev.ip, baseLat, baseLon, 0.03, 0.13);
+      ev.lat = spread.lat;
+      ev.lon = spread.lon;
+      if (city) ev.city = city;
+      if (country) ev.country = country;
+    }
+
+    if (activeInspect && matchIp(activeInspect.target.ip)) {
+      const spread = applyDeterministicIpSpread(activeInspect.target.ip, baseLat, baseLon, 0.025, 0.11);
+      activeInspect.target.lat = spread.lat;
+      activeInspect.target.lon = spread.lon;
+      if (city) activeInspect.target.city = city;
+      if (country) activeInspect.target.country = country;
+    }
+
+    if (burstChanged) {
+      lastBurstSignature = '';
+    }
   }
 
   function toggleInspectEvent(ev: TrafficEvent): void {
@@ -1262,6 +1331,11 @@ function main(): void {
         history24hMap.set(`${a.city}-${a.country}`, a);
       }
       apply24hArcsToGlobe();
+    },
+    onGeoUpdate: (upd: GeoUpdateMessage) => {
+      const baseLat = typeof upd.baseLat === 'number' ? upd.baseLat : upd.lat;
+      const baseLon = typeof upd.baseLon === 'number' ? upd.baseLon : upd.lon;
+      applyGeoRefinement(upd.ip, baseLat, baseLon, upd.city, upd.country, upd.prefix, false);
     },
     onServerInfo: (srv) => {
       serverNode = srv;

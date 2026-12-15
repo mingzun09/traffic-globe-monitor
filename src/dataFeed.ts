@@ -1,5 +1,13 @@
 import { localizeCity, t } from './i18n';
-import type { Aggregate24hArc, FeedConfig, ServerMetrics, ServerNode, TrafficEvent } from './types';
+import {
+  applyDeterministicIpSpread,
+  type Aggregate24hArc,
+  type FeedConfig,
+  type GeoUpdateMessage,
+  type ServerMetrics,
+  type ServerNode,
+  type TrafficEvent,
+} from './types';
 
 interface GeoSeed {
   cityKey: string;
@@ -13,28 +21,48 @@ interface GeoSeed {
 }
 
 const GEO_SEEDS: GeoSeed[] = [
-  { cityKey: 'Beijing', country: 'CN', lat: 39.9042, lon: 116.4074, ipPrefix: '123.125.', asn: 'AS4808 China Unicom', weight: 15 },
-  { cityKey: 'Shanghai', country: 'CN', lat: 31.2304, lon: 121.4737, ipPrefix: '101.89.', asn: 'AS4812 China Telecom', weight: 16 },
-  { cityKey: 'Guangzhou', country: 'CN', lat: 23.1291, lon: 113.2644, ipPrefix: '113.108.', asn: 'AS4134 ChinaNet', weight: 16 },
-  { cityKey: 'Shenzhen', country: 'CN', lat: 22.5431, lon: 114.0579, ipPrefix: '119.147.', asn: 'AS4134 ChinaNet', weight: 14 },
-  { cityKey: 'Hangzhou', country: 'CN', lat: 30.2741, lon: 120.1551, ipPrefix: '115.236.', asn: 'AS4134 ChinaNet', weight: 10 },
-  { cityKey: 'Chengdu', country: 'CN', lat: 30.5728, lon: 104.0668, ipPrefix: '182.138.', asn: 'AS9808 China Mobile', weight: 10 },
-  { cityKey: 'Wuhan', country: 'CN', lat: 30.5928, lon: 114.3055, ipPrefix: '111.172.', asn: 'AS4134 ChinaNet', weight: 8 },
+  // 中国大陆 26 个主要省市都会节点（采用与各省真实归属一致的运营商网段）
+  { cityKey: 'Beijing', country: 'CN', lat: 39.9042, lon: 116.4074, ipPrefix: '123.125.', asn: 'AS4808 China Unicom', weight: 12 },
+  { cityKey: 'Tianjin', country: 'CN', lat: 39.0842, lon: 117.2009, ipPrefix: '111.160.', asn: 'AS4837 China Unicom', weight: 5 },
+  { cityKey: 'Shanghai', country: 'CN', lat: 31.2304, lon: 121.4737, ipPrefix: '101.89.', asn: 'AS4812 China Telecom', weight: 12 },
+  { cityKey: 'Guangzhou', country: 'CN', lat: 23.1291, lon: 113.2644, ipPrefix: '113.108.', asn: 'AS4134 ChinaNet', weight: 12 },
+  { cityKey: 'Shenzhen', country: 'CN', lat: 22.5431, lon: 114.0579, ipPrefix: '119.147.', asn: 'AS4134 ChinaNet', weight: 11 },
+  { cityKey: 'Foshan', country: 'CN', lat: 23.0215, lon: 113.1214, ipPrefix: '112.96.', asn: 'AS17623 China Unicom', weight: 4 },
+  { cityKey: 'Hangzhou', country: 'CN', lat: 30.2741, lon: 120.1551, ipPrefix: '115.236.', asn: 'AS4134 ChinaNet', weight: 9 },
+  { cityKey: 'Ningbo', country: 'CN', lat: 29.8683, lon: 121.5440, ipPrefix: '122.227.', asn: 'AS4134 ChinaNet', weight: 5 },
   { cityKey: 'Nanjing', country: 'CN', lat: 32.0603, lon: 118.7969, ipPrefix: '114.222.', asn: 'AS4134 ChinaNet', weight: 8 },
-  { cityKey: 'Xian', country: 'CN', lat: 34.3416, lon: 108.9398, ipPrefix: '117.36.', asn: 'AS4837 China Unicom', weight: 7 },
+  { cityKey: 'Suzhou', country: 'CN', lat: 31.2989, lon: 120.5853, ipPrefix: '58.210.', asn: 'AS4134 ChinaNet', weight: 6 },
+  { cityKey: 'Hefei', country: 'CN', lat: 31.8206, lon: 117.2272, ipPrefix: '36.6.', asn: 'AS4134 ChinaNet', weight: 5 },
+  { cityKey: 'Chengdu', country: 'CN', lat: 30.5728, lon: 104.0668, ipPrefix: '118.117.', asn: 'AS4134 ChinaNet', weight: 9 },
+  { cityKey: 'Chongqing', country: 'CN', lat: 29.5630, lon: 106.5516, ipPrefix: '183.230.', asn: 'AS9808 China Mobile', weight: 7 },
+  { cityKey: 'Wuhan', country: 'CN', lat: 30.5928, lon: 114.3055, ipPrefix: '111.172.', asn: 'AS4134 ChinaNet', weight: 8 },
+  { cityKey: 'Changsha', country: 'CN', lat: 28.2282, lon: 112.9388, ipPrefix: '113.240.', asn: 'AS4134 ChinaNet', weight: 6 },
   { cityKey: 'Zhengzhou', country: 'CN', lat: 34.7466, lon: 113.6253, ipPrefix: '115.60.', asn: 'AS4837 China Unicom', weight: 7 },
-  { cityKey: 'Chongqing', country: 'CN', lat: 29.563, lon: 106.5516, ipPrefix: '183.230.', asn: 'AS9808 China Mobile', weight: 7 },
+  { cityKey: 'Xian', country: 'CN', lat: 34.3416, lon: 108.9398, ipPrefix: '36.44.', asn: 'AS4134 ChinaNet', weight: 7 },
+  { cityKey: 'Qingdao', country: 'CN', lat: 36.0671, lon: 120.3826, ipPrefix: '27.223.', asn: 'AS4837 China Unicom', weight: 6 },
+  { cityKey: 'Jinan', country: 'CN', lat: 36.6512, lon: 117.1201, ipPrefix: '119.164.', asn: 'AS4837 China Unicom', weight: 5 },
   { cityKey: 'Shenyang', country: 'CN', lat: 41.8057, lon: 123.4315, ipPrefix: '113.224.', asn: 'AS4837 China Unicom', weight: 5 },
-  { cityKey: 'Changsha', country: 'CN', lat: 28.2282, lon: 112.9388, ipPrefix: '113.240.', asn: 'AS4134 ChinaNet', weight: 5 },
+  { cityKey: 'Harbin', country: 'CN', lat: 45.8038, lon: 126.5350, ipPrefix: '111.40.', asn: 'AS9808 China Mobile', weight: 4 },
+  { cityKey: 'Fuzhou', country: 'CN', lat: 26.0745, lon: 119.2965, ipPrefix: '117.25.', asn: 'AS4134 ChinaNet', weight: 5 },
+  { cityKey: 'Xiamen', country: 'CN', lat: 24.4798, lon: 118.0894, ipPrefix: '110.87.', asn: 'AS4134 ChinaNet', weight: 4 },
+  { cityKey: 'Nanning', country: 'CN', lat: 22.8170, lon: 108.3665, ipPrefix: '117.181.', asn: 'AS9808 China Mobile', weight: 4 },
+  { cityKey: 'Kunming', country: 'CN', lat: 25.0389, lon: 102.7183, ipPrefix: '116.52.', asn: 'AS4134 ChinaNet', weight: 4 },
+  { cityKey: 'Guiyang', country: 'CN', lat: 26.6470, lon: 106.6302, ipPrefix: '58.42.', asn: 'AS4134 ChinaNet', weight: 4 },
+  { cityKey: 'Taiyuan', country: 'CN', lat: 37.8706, lon: 112.5489, ipPrefix: '111.52.', asn: 'AS9808 China Mobile', weight: 4 },
+  { cityKey: 'Urumqi', country: 'CN', lat: 43.8256, lon: 87.6168, ipPrefix: '124.117.', asn: 'AS4134 ChinaNet', weight: 3 },
+  // 亚太 / 欧美 / 南美 / 中东 / 非洲 16 个全球主要枢纽节点
   { cityKey: 'Tokyo', country: 'JP', lat: 35.6762, lon: 139.6503, ipPrefix: '133.242.', asn: 'AS9370 SAKURA', weight: 4 },
+  { cityKey: 'Osaka', country: 'JP', lat: 34.6937, lon: 135.5023, ipPrefix: '160.16.', asn: 'AS9370 SAKURA', weight: 2 },
   { cityKey: 'Singapore', country: 'SG', lat: 1.3521, lon: 103.8198, ipPrefix: '128.199.', asn: 'AS14061 DigitalOcean', weight: 4, threatBias: 0.35 },
-  { cityKey: 'Taipei', country: 'TW', lat: 25.033, lon: 121.5654, ipPrefix: '114.32.', asn: 'AS3462 HiNet', weight: 3 },
-  { cityKey: 'Seoul', country: 'KR', lat: 37.5665, lon: 126.978, ipPrefix: '121.135.', asn: 'AS4766 Korea Telecom', weight: 3 },
-  { cityKey: 'Seattle', country: 'US', lat: 47.6062, lon: -122.3321, ipPrefix: '52.43.', asn: 'AS16509 AWS', weight: 5, threatBias: 0.45 },
-  { cityKey: 'Los Angeles', country: 'US', lat: 34.0522, lon: -118.2437, ipPrefix: '45.79.', asn: 'AS63949 Linode', weight: 5, threatBias: 0.45 },
+  { cityKey: 'Taipei', country: 'TW', lat: 25.0330, lon: 121.5654, ipPrefix: '114.32.', asn: 'AS3462 HiNet', weight: 3 },
+  { cityKey: 'Seoul', country: 'KR', lat: 37.5665, lon: 126.9780, ipPrefix: '121.135.', asn: 'AS4766 Korea Telecom', weight: 3 },
+  { cityKey: 'Seattle', country: 'US', lat: 47.6062, lon: -122.3321, ipPrefix: '52.43.', asn: 'AS16509 AWS', weight: 4, threatBias: 0.45 },
+  { cityKey: 'Los Angeles', country: 'US', lat: 34.0522, lon: -118.2437, ipPrefix: '45.79.', asn: 'AS63949 Linode', weight: 4, threatBias: 0.45 },
   { cityKey: 'San Jose', country: 'US', lat: 37.3382, lon: -121.8863, ipPrefix: '104.248.', asn: 'AS14061 DigitalOcean', weight: 3, threatBias: 0.5 },
+  { cityKey: 'New York', country: 'US', lat: 40.7128, lon: -74.0060, ipPrefix: '159.203.', asn: 'AS14061 DigitalOcean', weight: 3, threatBias: 0.45 },
   { cityKey: 'Amsterdam', country: 'NL', lat: 52.3676, lon: 4.9041, ipPrefix: '185.220.', asn: 'AS24940 Hetzner', weight: 4, threatBias: 0.55 },
   { cityKey: 'Frankfurt', country: 'DE', lat: 50.1109, lon: 8.6821, ipPrefix: '138.201.', asn: 'AS24940 Hetzner', weight: 4, threatBias: 0.5 },
+  { cityKey: 'Paris', country: 'FR', lat: 48.8566, lon: 2.3522, ipPrefix: '51.15.', asn: 'AS12876 Scaleway', weight: 2, threatBias: 0.45 },
   { cityKey: 'London', country: 'GB', lat: 51.5074, lon: -0.1278, ipPrefix: '178.62.', asn: 'AS14061 DigitalOcean', weight: 2, threatBias: 0.4 },
   { cityKey: 'Moscow', country: 'RU', lat: 55.7558, lon: 37.6173, ipPrefix: '185.156.', asn: 'AS49505 Selectel', weight: 2, threatBias: 0.7 },
   { cityKey: 'Sydney', country: 'AU', lat: -33.8688, lon: 151.2093, ipPrefix: '103.214.', asn: 'AS13335 APNIC', weight: 2 },
@@ -73,11 +101,13 @@ export function createInitial24hSnapshot(): Aggregate24hArc[] {
     const threatCount = isThreatHeavy
       ? Math.floor(22 + Math.random() * 80)
       : Math.floor(Math.random() * 8);
+    const ip = randomIp(g.ipPrefix);
+    const pt = applyDeterministicIpSpread(ip, g.lat, g.lon, 0.03, 0.14);
     return {
       id: `24h-${idx}`,
-      ip: randomIp(g.ipPrefix),
-      lat: g.lat,
-      lon: g.lon,
+      ip,
+      lat: pt.lat,
+      lon: pt.lon,
       city: g.cityKey,
       country: g.country,
       totalBytes,
@@ -99,6 +129,7 @@ export type FeedStatusKind = 'sim' | 'connecting' | 'connected' | 'reconnecting'
 export interface FeedCallbacks {
   onTraffic: (event: TrafficEvent) => void;
   on24hSnapshot: (arcs: Aggregate24hArc[]) => void;
+  onGeoUpdate?: (update: GeoUpdateMessage) => void;
   onServerInfo?: (server: ServerNode) => void;
   onServerMetrics?: (metrics: ServerMetrics) => void;
   onStatusChange: (status: FeedStatusKind, message: string) => void;
@@ -237,9 +268,8 @@ export class TrafficFeedController {
     const threatChance = this.config.simIntensity === 'surge' ? 0.28 : 0.14;
     const isThreat = forceThreat || Math.random() < threatChance;
     const seed = pickSeed(isThreat);
-    const jitterLat = (Math.random() - 0.5) * 0.9;
-    const jitterLon = (Math.random() - 0.5) * 0.9;
     const ip = randomIp(seed.ipPrefix);
+    const pt = applyDeterministicIpSpread(ip, seed.lat, seed.lon, 0.032, 0.165);
     const city = localizeCity(seed.cityKey);
 
     if (isThreat) {
@@ -251,8 +281,8 @@ export class TrafficFeedController {
           id: `sim-${seq++}`,
           ts: now,
           ip,
-          lat: seed.lat + jitterLat,
-          lon: seed.lon + jitterLon,
+          lat: pt.lat,
+          lon: pt.lon,
           city,
           country: seed.country,
           asn: seed.asn,
@@ -276,8 +306,8 @@ export class TrafficFeedController {
           id: `sim-${seq++}`,
           ts: now,
           ip,
-          lat: seed.lat + jitterLat,
-          lon: seed.lon + jitterLon,
+          lat: pt.lat,
+          lon: pt.lon,
           city,
           country: seed.country,
           asn: seed.asn,
@@ -302,8 +332,8 @@ export class TrafficFeedController {
         id: `sim-${seq++}`,
         ts: now,
         ip,
-        lat: seed.lat + jitterLat,
-        lon: seed.lon + jitterLon,
+        lat: pt.lat,
+        lon: pt.lon,
         city,
         country: seed.country,
         asn: seed.asn,
@@ -331,8 +361,8 @@ export class TrafficFeedController {
         id: `sim-${seq++}`,
         ts: now,
         ip,
-        lat: seed.lat + jitterLat,
-        lon: seed.lon + jitterLon,
+        lat: pt.lat,
+        lon: pt.lon,
         city,
         country: seed.country,
         asn: seed.asn,
@@ -356,8 +386,8 @@ export class TrafficFeedController {
         id: `sim-${seq++}`,
         ts: now,
         ip,
-        lat: seed.lat + jitterLat,
-        lon: seed.lon + jitterLon,
+        lat: pt.lat,
+        lon: pt.lon,
         city,
         country: seed.country,
         asn: seed.asn,
@@ -381,8 +411,8 @@ export class TrafficFeedController {
         id: `sim-${seq++}`,
         ts: now,
         ip,
-        lat: seed.lat + jitterLat,
-        lon: seed.lon + jitterLon,
+        lat: pt.lat,
+        lon: pt.lon,
         city,
         country: seed.country,
         asn: seed.asn,
@@ -405,8 +435,8 @@ export class TrafficFeedController {
       id: `sim-${seq++}`,
       ts: now,
       ip,
-      lat: seed.lat + jitterLat,
-      lon: seed.lon + jitterLon,
+      lat: pt.lat,
+      lon: pt.lon,
       city,
       country: seed.country,
       asn: seed.asn,
@@ -448,6 +478,19 @@ export class TrafficFeedController {
       }
       if (msg.type === 'snapshot_24h' && Array.isArray(msg.arcs)) {
         this.callbacks.on24hSnapshot(msg.arcs as Aggregate24hArc[]);
+        return;
+      }
+      if (msg.type === 'geo_update' && typeof msg.ip === 'string' && typeof msg.lat === 'number' && typeof msg.lon === 'number') {
+        this.callbacks.onGeoUpdate?.({
+          ip: msg.ip,
+          prefix: typeof msg.prefix === 'string' ? msg.prefix : undefined,
+          lat: msg.lat,
+          lon: msg.lon,
+          baseLat: typeof msg.baseLat === 'number' ? msg.baseLat : undefined,
+          baseLon: typeof msg.baseLon === 'number' ? msg.baseLon : undefined,
+          city: localizeCity(String(msg.city ?? '')),
+          country: String(msg.country ?? '--'),
+        });
         return;
       }
       if (msg.type === 'traffic' && msg.event) {
@@ -545,7 +588,7 @@ export class TrafficFeedController {
         this.emitStatus('connected', t('statusSseConnected', { url: endpoint }));
       };
       es.onmessage = (ev) => this.handleIncomingPayload(String(ev.data));
-      for (const evtName of ['traffic', 'snapshot_24h', 'server_info', 'server_metrics']) {
+      for (const evtName of ['traffic', 'snapshot_24h', 'server_info', 'server_metrics', 'geo_update']) {
         es.addEventListener(evtName, (ev) => {
           this.handleIncomingPayload(String((ev as MessageEvent).data));
         });

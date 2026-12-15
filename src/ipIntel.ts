@@ -102,6 +102,40 @@ function strOrUndef(v: unknown): string | undefined {
   return s || undefined;
 }
 
+async function queryIpSb(ip: string, signal?: AbortSignal): Promise<IpIntelRecord | null> {
+  const d = await fetchJsonWithTimeout(`https://api.ip.sb/geoip/${encodeURIComponent(ip)}`, 5500, signal);
+  const lat = typeof d.latitude === 'number' ? d.latitude : undefined;
+  const lon = typeof d.longitude === 'number' ? d.longitude : undefined;
+  if (lat === undefined && lon === undefined && !d.country_code) return null;
+  const asnNum = typeof d.asn === 'number' && d.asn > 0 ? `AS${d.asn}` : strOrUndef(d.asn);
+  let utcOffset: string | undefined;
+  if (typeof d.offset === 'number' && Number.isFinite(d.offset)) {
+    const sign = d.offset >= 0 ? '+' : '-';
+    const absM = Math.round(Math.abs(d.offset) / 60);
+    const hh = String(Math.floor(absM / 60)).padStart(2, '0');
+    const mm = String(absM % 60).padStart(2, '0');
+    utcOffset = `${sign}${hh}:${mm}`;
+  }
+  return {
+    ip,
+    status: 'ok',
+    provider: 'api.ip.sb',
+    ipVersion: ip.includes(':') ? 'IPv6' : 'IPv4',
+    country: strOrUndef(d.country),
+    countryCode: strOrUndef(d.country_code),
+    region: strOrUndef(d.region),
+    city: strOrUndef(d.city),
+    postal: strOrUndef(d.postal_code),
+    lat,
+    lon,
+    asn: asnNum,
+    org: strOrUndef(d.asn_organization) ?? strOrUndef(d.organization),
+    isp: strOrUndef(d.isp) ?? strOrUndef(d.organization),
+    timezone: strOrUndef(d.timezone),
+    utcOffset,
+  };
+}
+
 async function queryIpWhoIs(ip: string, signal?: AbortSignal): Promise<IpIntelRecord | null> {
   const d = await fetchJsonWithTimeout(`https://ipwho.is/${encodeURIComponent(ip)}`, 5500, signal);
   if (d.success === false) return null;
@@ -132,7 +166,7 @@ async function queryIpWhoIs(ip: string, signal?: AbortSignal): Promise<IpIntelRe
 }
 
 async function queryFreeIpApi(ip: string, signal?: AbortSignal): Promise<IpIntelRecord | null> {
-  const d = await fetchJsonWithTimeout(`https://freeipapi.com/api/json/${encodeURIComponent(ip)}`, 5500, signal);
+  const d = await fetchJsonWithTimeout(`https://free.freeipapi.com/api/json/${encodeURIComponent(ip)}`, 5500, signal);
   if (!d.countryName && !d.countryCode) return null;
   const asnRaw = strOrUndef(d.asn);
   const asn = asnRaw ? (asnRaw.startsWith('AS') ? asnRaw : `AS${asnRaw}`) : undefined;
@@ -198,7 +232,7 @@ export async function lookupPublicIpIntel(rawIp: string, signal?: AbortSignal): 
     return cached.data;
   }
 
-  const providers = [queryIpWhoIs, queryFreeIpApi, queryIpApiCo];
+  const providers = [queryIpSb, queryFreeIpApi, queryIpWhoIs, queryIpApiCo];
   let lastErr = '';
   for (const fn of providers) {
     if (signal?.aborted) {
