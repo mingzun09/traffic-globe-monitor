@@ -1874,19 +1874,18 @@ dialog.config-dialog::backdrop {
   gap: 8px;
 }
 
-/* 底部居中悬浮：选中弧线高亮 + 公开 IP 情报详情卡（无 backdrop-filter，保障 WebGL 高刷） */
+/* 底部居中悬浮：选中弧线高亮 + 公开 IP 情报详情卡（精确居于左右侧栏之间，零重叠、无 backdrop-filter） */
 .ip-inspector {
   position: absolute;
-  left: 50%;
+  left: calc(50% - 22px);
   bottom: 42px;
   z-index: 18;
-  width: min(548px, calc(100vw - 696px));
-  min-width: 390px;
+  width: min(520px, calc(100vw - 704px));
   max-width: calc(100vw - 28px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 11px 13px;
+  gap: 7px;
+  padding: 10px 12px;
   border-radius: var(--radius-xl);
   background: linear-gradient(180deg, rgba(14, 20, 32, 0.96), rgba(9, 13, 22, 0.95));
   border: 1px solid rgba(148, 163, 184, 0.24);
@@ -1900,6 +1899,11 @@ dialog.config-dialog::backdrop {
     translate 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   transition-behavior: allow-discrete;
   contain: layout style;
+}
+
+.noc-shell.is-minimal .ip-inspector {
+  left: 50%;
+  width: min(548px, calc(100vw - 28px));
 }
 
 @starting-style {
@@ -1947,14 +1951,14 @@ dialog.config-dialog::backdrop {
 .ip-inspector__title-group {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5.5px;
   min-width: 0;
   flex-wrap: wrap;
 }
 
 .ip-inspector__dot {
-  width: 8px;
-  height: 8px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
   background: var(--inspector-accent, #38bdf8);
   box-shadow: 0 0 10px var(--inspector-accent, #38bdf8);
@@ -1963,14 +1967,14 @@ dialog.config-dialog::backdrop {
 
 .ip-inspector__ip {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 650;
   color: #f8fafc;
   letter-spacing: 0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 210px;
 }
 
 .copy-wrap {
@@ -2096,6 +2100,11 @@ dialog.config-dialog::backdrop {
   gap: 7px;
 }
 
+.ip-inspector__threat[hidden],
+.ip-inspector__status[hidden] {
+  display: none;
+}
+
 .ip-inspector__status.is-loading::before {
   content: '';
   width: 11px;
@@ -2203,14 +2212,36 @@ dialog.config-dialog::backdrop {
   color: #fda4af;
 }
 
-@media (max-width: 1220px) {
+@media (max-width: 1040px) {
   .ip-inspector {
-    width: min(490px, calc(100vw - 28px));
-    min-width: 0;
+    left: calc(50% - 19px);
+    width: min(460px, calc(100vw - 638px));
+  }
+}
+
+@media (max-width: 900px) {
+  .ip-inspector {
+    left: 14px;
+    width: min(440px, calc(100vw - 324px));
+    translate: 0 0;
+  }
+  @starting-style {
+    .ip-inspector {
+      opacity: 0;
+      translate: 0 14px;
+    }
+  }
+  .ip-inspector:where([hidden], [data-closing]) {
+    opacity: 0;
+    translate: 0 14px;
   }
 }
 
 @media (max-width: 640px) {
+  .ip-inspector {
+    left: 14px;
+    width: calc(100vw - 28px);
+  }
   .ip-inspector__grid {
     grid-template-columns: 1fr;
   }
