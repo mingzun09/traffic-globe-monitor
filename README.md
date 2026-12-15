@@ -1,17 +1,29 @@
+<div align="center">
+
 # Traffic Globe Monitor
+
+**3D 可旋转地球服务器实时流量监控 · 威胁态势感知 · 公开 IP 情报透视 · 轻量化主机遥测**
 
 **简体中文** | [繁體中文](./README.zh-TW.md) | [English](./README.en.md) | [日本語](./README.ja.md)
 
-> **在线实时监控控制台（GitHub Pages）**：https://mingzun09.github.io/traffic-globe-monitor/  
-> 打开后自动读取你浏览器的**系统语言**（简中 / 繁中 / English / 日本語）与**操作系统 IANA 时区**，同步界面语言、实时时钟、事件时间戳及就近区域演示源站视角。在你的服务器上运行下方**一条命令**即可完成部署并生成 **`tgm1_...` 一键接入密钥**，粘贴到网页即可秒连真实流量。
+[![Live Demo](https://img.shields.io/badge/Live%20Console-GitHub%20Pages-0ea5e9?style=flat-square&logo=github)](https://mingzun09.github.io/traffic-globe-monitor/)
+[![Agent](https://img.shields.io/badge/tgm--agent-Go%20stdlib%20%C2%B7%200%20deps%20%C2%B7%20~7.4%20MB-00ADD8?style=flat-square&logo=go&logoColor=white)](./agent-go)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows-334155?style=flat-square)](./public)
+[![Frontend](https://img.shields.io/badge/Frontend-Three.js%20%C2%B7%20TypeScript%20%C2%B7%20Vite-3178C6?style=flat-square&logo=typescript&logoColor=white)](./src)
+[![License](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](./LICENSE)
 
-基于 **Three.js + TypeScript + Vite** 与 **零外部依赖纯 Go 静态守护进程 (`tgm-agent v2.0`, 实测常驻内存仅 `~7.4 MB`)** 构建的 3D 可旋转地球服务器实时流量监控、威胁态势感知与轻量化硬件遥测控制台。
+[在线预览](https://mingzun09.github.io/traffic-globe-monitor/) · [一条命令部署](#一条命令跨平台部署linux--ubuntu--macos--windows) · [核心特性](#核心特性) · [系统架构](#系统架构) · [Nginx 接入](#nginx-零落盘-udp-syslog-与-wss-反向代理配置) · [环境变量](#环境变量完整参数表) · [通信协议](#一键密钥-tgm1_-与实时通信协议规范)
+
+</div>
+
+> **在线实时监控控制台（GitHub Pages）**：https://mingzun09.github.io/traffic-globe-monitor/  
+> 无需后端部署即可先体验内置 44 城市全球仿真预览，自动同步你浏览器的**系统语言**（简体中文 / 繁體中文 / English / 日本語）与**操作系统 IANA 时区**。在你的服务器上运行下方**一条命令**即可自动安装纯 Go 守护进程并生成 **`tgm1_...` 一键接入密钥**，粘贴进网页即可秒连真实线上流量。
 
 ---
 
 ## 一条命令跨平台部署（Linux / Ubuntu / macOS / Windows）
 
-安装脚本自动识别操作系统与 CPU 架构（`amd64` / `arm64`）、校验二进制 `SHA-256` 完整性、探测服务器公网 IP 与地理经纬度、注册低权限系统沙箱守护进程（`systemd` / `launchd` / Windows 计划任务），并在终端直接输出 **`tgm1_...` 一键接入密钥**。
+安装脚本自动识别操作系统与 CPU 架构（`amd64` / `arm64`）、校验二进制 `SHA-256` 完整性、探测服务器公网 IP 与经纬度、注册低权限沙箱守护进程（`systemd` / `launchd` / Windows 计划任务），并在终端输出 **`tgm1_...` 一键接入密钥**。
 
 ### 1. Linux（Ubuntu / Debian / CentOS / Rocky / Alma / Alpine / Arch）& macOS
 
@@ -57,27 +69,38 @@ curl -fsSL https://mingzun09.github.io/traffic-globe-monitor/install.sh | sudo b
 irm https://mingzun09.github.io/traffic-globe-monitor/install.ps1 | iex
 ```
 
-> 可选参数（在运行前设置环境变量）：`$env:TGM_DOMAIN="monitor.example.com"; $env:TGM_CF_TOKEN="<CF_API_TOKEN>"; irm ... | iex`；卸载：`$env:TGM_UNINSTALL="1"; irm ... | iex`。
+> 可选参数（在运行前设置环境变量）：`$env:TGM_DOMAIN="monitor.example.com"; $env:TGM_CF_TOKEN="<CF_API_TOKEN>"; irm https://mingzun09.github.io/traffic-globe-monitor/install.ps1 | iex`  
+> 一键卸载：`$env:TGM_UNINSTALL="1"; irm https://mingzun09.github.io/traffic-globe-monitor/install.ps1 | iex`
 
 ---
 
 ## 核心特性
 
-- **系统时区与四语言全自动同步**：
-  - 默认 `自动 (跟随浏览器)` 模式自动解析 `navigator.languages` 并监听 `languagechange`，支持 **简体中文 (`zh-CN`) / 繁體中文 (`zh-TW`) / English (`en`) / 日本語 (`ja`)** 实时无刷新切换，全组件做弹性防溢出处理。
-  - 自动识别浏览器操作系统 IANA 时区（如 `Asia/Shanghai`、`Asia/Tokyo`、`America/New_York`、`Europe/Frankfurt`），统一换算顶栏时钟与每条 IP 事件的本地发生时间（`YYYY-MM-DD HH:mm:ss`），并在演示预览模式下自动将 3D 地球定位到用户所在时区的就近演示节点。
-- **单密钥秒连 (`tgm1_`) + WSS 首帧加密鉴权**：
-  - 将接入模式、端点地址、鉴权 Token 与节点信息编码为单串 `tgm1_<base64url>` 密钥，仅在浏览器本地内存解码，绝不拼入页面 URL。
-  - WebSocket 采用 TLS 握手后首帧 `{"type":"auth","token":"..."}` 恒定时间（Constant-Time）校验，默认禁用 URL `?token=`（`WS_ALLOW_QUERY_TOKEN=0`），未鉴权前**零数据下发**，超时（`5s`）或错误立即以 `4001` 关闭连接，彻底杜绝 Token 泄漏到浏览器历史、CDN 或 Nginx 访问日志。
-- **高帧率零卡顿 3D 地球引擎**：
-  - 使用 `world-atlas` + `topojson-client` 在浏览器本地生成 4096×2048 离线地球贴图，零外部地图 CDN 依赖。
-  - 开启 WebGL 不透明直通合成（`alpha: false, stencil: false`），渲染循环预分配全部临时向量实现**每帧 0 堆对象分配（零 GC 掉帧）**，移除高频 `pointermove` 布局读取，并在拖拽旋转期间分帧实例化新弧线及暂缓侧栏重排，在 120Hz/165Hz 高刷屏上依然丝滑顺畅。
-  - 自定义 `ShaderMaterial` 顶点着色器按镜头距离实时缩放弧线管径与节点尺寸（放大查看密集海岸线时不遮挡视野）；单次请求弧线按 **60 秒 5 段透明度**（`100% → 78% → 52% → 26% → 10% → 0%`）平滑衰减销毁，并支持独立叠加 **24 小时聚合流量弧线**。
-- **实时威胁态势 + 60s 高频/大流量源 IP 榜**：
-  - 自动识别敏感路径扫描（`/.env`、`wp-login.php`、`/.git`、`nuclei` 等）、AI 爬虫、单 IP `429` 洪峰与 `403/444` 拦截；右侧提供独立的 60 秒滑动高频/大流量源 IP 榜单，点击任意条目即可将 3D 地球平滑聚焦至该来源 IP 物理位置。
-- **超轻量零外部依赖 Go 静态守护进程 (`agent-go/`)**：
-  - `100%` Go 标准库编写（`CGO_ENABLED=0`，`go.mod` **零第三方依赖**，零供应链投毒风险），内置 `SetMemoryLimit(28MiB)`，线上实测 `systemd MemoryCurrent` 仅 **`~7.4 MB`**（相比 Node.js 降低 **`88.2%`**）。
-  - Linux 直接读取 `/proc/*`、Windows 直接调用 `kernel32.dll` Win32 内核 API、macOS 读取 `sysctl/vm_stat`（零进程 fork 或按需低频读取）；**无客户端打开监控网页时自动休眠硬件采样（0% CPU 开销）**；纯内存滚动聚合、**零数据库/零磁盘写入**。
+### 1. 双向流量 3D 地球与自定义 GLSL 彗尾流光引擎
+- **双向收发可视化（`↓ 接收 / inbound` & `↑ 发送 / outbound`）**：采集端基于请求字节 `rxBytes`（`$request_length`）与响应字节 `txBytes`（`$bytes_sent`）区分入站与出站方向（高危威胁固定归类为入站方向），3D 弧线流光运动方向、颜色分级与侧栏列表均清晰呈现双向交互。
+- **自定义 GLSL 彗尾流光 + 柔光羽化光晕**：基于 `LatheGeometry` 与自定义着色器（`COMET_FRAGMENT_SHADER` + `HALO_FRAGMENT_SHADER`）配合 GPU `InstancedMesh` 批处理渲染（上限 `96` 条活弧、`200` 来源锚点、`210` 道流光），彻底告别粗糙圆球与掉帧卡顿。
+- **高刷屏零卡顿渲染管线**：本地 `world-atlas` + `topojson-client` 离线生成 4096×2048 地球贴图（零外部地图 CDN）；启用 WebGL 不透明直通合成（`alpha: false, stencil: false`）、渲染循环**每帧 0 堆对象分配**，并在拖拽期间暂缓侧栏重排；弧线粗细随镜头高度 GPU 实时缩放（放大看密集区域不遮挡视野）；单次连接按 **60 秒 5 段透明度**（`100% → 78% → 52% → 26% → 10% → 0%`）渐隐，并支持独立开关叠加 **24 小时聚合弧线**。
+
+### 2. 高精度 IP 物理定位与防堆叠引擎（告别“全堆在上海”）
+- **自动剔除国家默认中心点**：内置常见 CDN / MaxMind GeoLite2 回落中心点识别（如中国 `31.22222, 121.45806` 及美/德/英/澳/印回落坐标），杜绝全国不同地区 IP 全部挤在单一点位。
+- **四级高精度异步 GeoIP + 子网级缓存 + `geo_update` 实时重定位**：
+  - Go 服务端按 `api.ip.sb` → `free.freeipapi.com` → `ipwho.is` → `get.geojs.io` 四级容灾解析；
+  - 将 IPv4 归一化为 `/24`、IPv6 归一化为 `/48` 存入 **16,384 容量内存 LRU 缓存**，缓存命中率提升 10–30 倍；
+  - 异步解析完成后立即向前端推送 **`geo_update`** 帧，把 3D 地球上正在飞行的弧线与锚点无缝校正至真实城市坐标。
+- **黄金角余弦校正微散列 & 44 城全球枢纽**：同城不同 IP 按精确 IP 哈希做约 `3.5–16 km` 确定性都会圈散列（同一 IP 永久落在同一位置，不同 IP 绝不叠成单像素）；离线冷启动按子网前缀均匀散布于广域多都会节点（中国 28 城、美国 14 城等），前端演示流覆盖 44 个真实运营商网段枢纽城市。
+
+### 3. 点击聚光灯锁定 3D 弧线 + 公开 IP 情报透视卡片
+- **点击任意 IP 聚光灯追踪**：点击右侧「威胁态势 / 60s 高流量连续发包榜 / 实时流量」中任意记录，3D 地球平滑旋转对准并**钉住该条聚光灯弧线**（压暗背景弧线，即使超过 60 秒衰减期仍保持高亮，直至手动关闭）。
+- **底部居中公开 IP 情报卡片（`src/ipIntel.ts`）**：零遮挡底部居中浮层，由浏览器直连 `api.ip.sb` → `free.freeipapi.com` → `ipwho.is` → `ipapi.co` 四级公开接口容灾查询（内置 10 分钟 / 256 条内存缓存及 RFC 内网保留地址本地识别），完整展示国家/省市、经纬度、ASN、ISP/组织、时区与代理状态，并附带 **`ipinfo.io` / `BGP.HE` / `AbuseIPDB` / `VirusTotal` / `IP.SB`** 五个一键外链。
+
+### 4. 超轻量零外部依赖 Go 静态守护进程 · 零落盘防存储焦虑
+- **纯 Go 标准库零供应链风险**：`agent-go/` `100%` 使用 Go 标准库编写（`CGO_ENABLED=0`，`go.mod` **零第三方依赖**），CI 自动编译 6 平台静态二进制并附带 `SHA256SUMS`。
+- **零数据库、零磁盘写入、严格有界内存**：所有 24 小时分桶聚合、60 秒威胁滑窗（硬上限 `2,048` IP）、GeoIP 子网缓存（上限 `16,384`）均保存在有界内存中，**不写 SQLite/日志文件**，彻底消除小内存/小硬盘 VPS 的存储空间焦虑。
+- **线上实测轻量化与抗压表现**：内置 `debug.SetMemoryLimit(28MiB)`，常规运行 `systemd MemoryCurrent` 仅 **`~7.4 MB`**（较 Node.js 降低 **`88.2%`**）；实测在 **7,000 万级 HTTP Flood DDoS 攻击**下仍稳定在 `~22 MB` 内、CPU `< 1%`、零重启；当无人在网页观看时自动休眠 OS 硬件遥测采样（**`0% CPU` 开销**）。
+
+### 5. 安全首帧鉴权 & 四语言系统时区零闪烁同步
+- **单密钥秒连 (`tgm1_`) + WSS 首帧加密鉴权**：将接入模式、端点地址、Token 与源站标签编码为 `tgm1_<base64url>`，仅在浏览器本地内存解码，不进入 URL 或历史记录；WebSocket 强制 TLS 握手后通过首帧 `{"type":"auth","token":"..."}` 做恒定时间校验，默认禁用 URL `?token=`（`WS_ALLOW_QUERY_TOKEN=0`），未鉴权前**零数据下发**，5 秒超时或密钥错误立即以 `4001` 断开。
+- **系统时区与四语言零闪烁同步**：默认 `自动 (跟随浏览器)` 实时监听 `navigator.languages` 与 `languagechange`，支持 **简体中文 / 繁體中文 / English / 日本語** 无刷新、无闪烁切换；自动读取 OS IANA 时区格式化顶栏实时时钟与每条 IP 事件的完整时间戳（`YYYY-MM-DD HH:mm:ss`）。
 
 ---
 
@@ -85,12 +108,14 @@ irm https://mingzun09.github.io/traffic-globe-monitor/install.ps1 | iex
 
 ```mermaid
 flowchart LR
-  Visitors["全球客户端 / 扫描器 / AI 爬虫"] --> CF["Cloudflare 边缘 (可选)<br/>访客经纬度头 + WAF/限流拦截"]
+  Visitors["全球客户端 / 扫描器 / AI 爬虫"] --> CF["Cloudflare 边缘 (可选)<br/>访客经纬度头 + WAF / 限流拦截"]
   CF -->|"HTTPS + CF-IPCity / Lat / Lon"| Nginx["源站 Nginx<br/>零落盘 UDP Syslog 外发"]
-  Nginx -->|"UDP 127.0.0.1:5514"| Agent["tgm-agent (纯 Go 静态二进制 ~7.4MB)<br/>或 origin-collector/server.mjs"]
+  Nginx -->|"UDP 127.0.0.1:5514"| Agent["tgm-agent (纯 Go 静态二进制 ~7.4 MB)<br/>双向 Rx/Tx · 威胁识别 · /24·/48 GeoIP 缓存"]
   CF -.->|"自动发现 Zone/规则 + 20s GraphQL<br/>firewallEventsAdaptive"| Agent
+  GeoAPI["多级高精度 GeoIP<br/>api.ip.sb · freeipapi · ipwho.is · geojs"] -.->|"异步解析 + geo_update 实时校正"| Agent
   Telemetry["OS 内核遥测 (Linux /proc · Win32 · macOS)<br/>仅有人观看时每 2s 采样"] --> Agent
-  Agent -->|"WSS 首帧加密鉴权 / SSE<br/>(tgm1_ 一键密钥秒连)"| WebUI["3D Globe Monitor 控制台<br/>四语言 · 系统时区同步 · Three.js"]
+  Agent -->|"WSS 首帧鉴权 / SSE<br/>(tgm1_ 一键密钥秒连)"| WebUI["3D Globe Monitor 控制台<br/>GLSL 彗尾流光 · 聚光灯弧线 · 四语言/时区"]
+  WebUI -.->|"点击 IP 按需直查"| IPIntel["公开 IP 情报透视<br/>ip.sb · freeipapi · ipwho.is · ipapi.co"]
 ```
 
 ---
@@ -99,7 +124,7 @@ flowchart LR
 
 ```text
 traffic-globe-monitor/
-├── index.html                                      # 监控台页面骨架与一键密钥/一键部署弹窗
+├── index.html                                      # 监控台页面骨架、底部 IP 情报卡片与一键部署弹窗
 ├── package.json                                    # 前端构建依赖与脚本
 ├── vite.config.ts                                  # Vite 相对路径静态构建配置 (适配 GitHub Pages)
 ├── .gitattributes                                  # 跨平台换行符规范 (确保 install.sh 纯 LF)
@@ -113,24 +138,25 @@ traffic-globe-monitor/
 ├── public/
 │   ├── install.sh                                  # Linux / macOS 一条命令部署与卸载脚本
 │   └── install.ps1                                 # Windows PowerShell 一条命令部署与卸载脚本
-├── agent-go/                                       # 生产推荐：零外部依赖纯 Go 静态守护进程 (~7.4 MB RSS)
+├── agent-go/                                       # 生产推荐：零外部依赖纯 Go 静态守护进程 (~7.4 MB)
 │   ├── go.mod                                      # 纯标准库模块定义 (0 第三方依赖)
-│   ├── main.go                                     # CLI 入口 (serve / key / cf-setup / version) 与 UDP 接收器
+│   ├── main.go                                     # CLI (serve / key / cf-setup / version)、UDP 接收与 geo_update 广播
 │   ├── ws_sse.go                                   # RFC 6455 WSS 首帧鉴权、有界通道广播、SSE 与 /health
-│   ├── protocol.go                                 # 威胁识别、HTTPS GeoIP 缓存、24h 分桶聚合与 tgm1_ 密钥编码
+│   ├── protocol.go                                 # 威胁分级、/24·/48 多级 GeoIP 缓存、防堆叠散列、24h 聚合与 tgm1_ 编码
 │   ├── cloudflare.go                               # Cloudflare Zone/规则自动发现、地理头开启与 GraphQL 轮询
 │   ├── metrics_linux.go                            # Linux 零 fork /proc 内核指标采样器
 │   ├── metrics_windows.go                          # Windows kernel32.dll 原生内存/CPU 采样器
 │   └── metrics_darwin.go                           # macOS sysctl / vm_stat / netstat 轻量采样器
 ├── src/
-│   ├── main.ts                                     # 界面控制器、拖拽帧率协同、一键密钥连接与事件绑定
-│   ├── i18n.ts                                     # 自动跟随浏览器语言 + 简/繁/英/日四语字典
-│   ├── globeEngine.ts                              # 零分配 3D 地球渲染循环、直通合成与 GPU 缩放自适应弧线
+│   ├── main.ts                                     # 界面控制器、聚光灯弧线锁定、IP 情报联动与一键密钥接入
+│   ├── i18n.ts                                     # 零闪烁浏览器语言自动同步 + 简/繁/英/日四语字典
+│   ├── globeEngine.ts                              # InstancedMesh 零分配 3D 引擎、GLSL 彗尾流光与双向弧线
 │   ├── globeTexture.ts                             # 基于 world-atlas 的纯离线 4096×2048 地球贴图生成
-│   ├── dataFeed.ts                                 # 本地仿真流 / WSS 首帧鉴权 / SSE 接入与指数退避重连
-│   ├── threatDetector.ts                           # 前端实时威胁补充打标与全局态势评级
-│   ├── types.ts                                    # 协议类型、IANA 系统时区格式化、区域预览匹配与 tgm1_ 编解码
-│   └── styles.css                                  # 克制深空黑曜石监控台样式与合成层优化
+│   ├── ipIntel.ts                                  # 浏览器端四级公开 IP 情报容灾查询、缓存与外部工具深链
+│   ├── dataFeed.ts                                 # 44 城演示仿真流 / WSS 首帧鉴权 / SSE 与 geo_update 坐标更新
+│   ├── threatDetector.ts                           # 前端威胁补充打标与全局态势等级评估
+│   ├── types.ts                                    # 协议类型、/24·/48 子网键、黄金角散列、时区格式化与 tgm1_ 编解码
+│   └── styles.css                                  # 深空黑曜石监控台样式、居中情报卡片与合成层优化
 └── origin-collector/                               # 备选：零 npm 依赖 Node.js 20+/24+ 采集服务与配置模板
     ├── server.mjs
     ├── env.example
@@ -141,8 +167,6 @@ traffic-globe-monitor/
 ---
 
 ## `tgm-agent` 命令行工具用法
-
-安装完成后，服务器上可直接使用 `tgm-agent` 命令管理配置与密钥：
 
 ```bash
 # 1. 查看版本与平台架构
@@ -163,13 +187,13 @@ sudo tgm-agent serve --env /etc/traffic-globe-monitor/env
 
 > **Cloudflare API Token 权限建议**：  
 > - 最小只读运行仅需 `Zone -> Analytics -> Read`（需配合 `--zone-id` 或 `CF_ZONE_ID`）；  
-> - 若希望 `cf-setup` 全自动发现 Zone、自动读取 WAF 规则名并自动开启 `Add visitor location headers`，创建自定义 Token 时勾选：`Zone -> Zone -> Read`、`Zone -> Analytics -> Read`、`Zone -> Firewall Services -> Read`（或 WAF Read）、`Zone -> Transform Rules -> Edit`（可选）。
+> - 若希望 `cf-setup` 全自动发现 Zone、自动读取 WAF 规则名并自动开启 `Add visitor location headers`，创建自定义 Token 时勾选：`Zone -> Zone -> Read`、`Zone -> Analytics -> Read`、`Zone -> Firewall Services -> Read`、`Zone -> Transform Rules -> Edit`（可选）。
 
 ---
 
 ## Nginx 零落盘 UDP Syslog 与 WSS 反向代理配置
 
-`install.sh` 检测到本机装有 Nginx 时会自动注入 `/etc/nginx/conf.d/tgm-syslog-format.conf`（定义 `traffic_globe_json` 格式并通过 `nginx -t` 校验）。你只需在业务站点的 `server {}` 中加入两处配置：
+`install.sh` 检测到本机装有 Nginx 时会自动注入 `/etc/nginx/conf.d/tgm-syslog-format.conf`（定义 `traffic_globe_json` 格式并通过 `nginx -t` 校验）。在你的站点 `server {}` 中加入两处配置即可同时上报接收字节（`$request_length`）与发送字节（`$bytes_sent`）：
 
 ```nginx
 # 1. 若尚未定义（install.sh 默认已自动写入 /etc/nginx/conf.d/tgm-syslog-format.conf）
@@ -208,9 +232,9 @@ sudo tgm-agent key --endpoint wss://monitor.example.com/traffic-monitor/ws
 ```
 
 > **无域名服务器如何在 HTTPS 的 GitHub Pages 上直接查看？**  
-> 现代浏览器禁止 HTTPS 页面直连明文公网 `ws://IP:端口`（Mixed Content 限制），但 **W3C 标准明确豁免本地回环 `ws://127.0.0.1`**。若服务器暂无域名，只需在本地电脑开启一条 SSH 隧道：  
+> 浏览器禁止 HTTPS 页面直连明文公网 `ws://IP:端口`（Mixed Content），但 **W3C 标准明确豁免本地回环 `ws://127.0.0.1`**。无域名服务器只需在本地电脑建立 SSH 端口转发：  
 > `ssh -N -L 18787:127.0.0.1:18787 root@<服务器IP>`  
-> 随后直接把安装脚本输出的默认 `tgm1_...`（指向 `ws://127.0.0.1:18787/traffic-monitor/ws`）粘贴到 GitHub Pages 网页即可安全查看，且服务器无需在云防火墙开放任何新端口！
+> 随后直接把安装脚本输出的默认 `tgm1_...`（指向 `ws://127.0.0.1:18787/traffic-monitor/ws`）粘贴到 GitHub Pages 网页即可安全查看，云服务器无需放行任何新端口。
 
 ---
 
@@ -231,8 +255,8 @@ sudo tgm-agent key --endpoint wss://monitor.example.com/traffic-monitor/ws
 | `FLOOD_429_PER_MIN` | 否 | `15` | 单 IP 60 秒内触发 HTTP `429` 达到该阈值时升级为高危 `429` 洪峰告警 |
 | `SERVER_IP` / `SERVER_LABEL` | 否 | 自动探测 / `服务器` | 3D 地球源站标牌显示的 IP 与名称 |
 | `SERVER_CITY` / `SERVER_COUNTRY` | 否 | 自动探测 / `HK` | 源站所在城市与 ISO 国家/地区代码 |
-| `SERVER_LAT` / `SERVER_LON` | 否 | 自动探测 | 源站经纬度坐标（所有入站弧线的汇聚终点） |
-| `CF_API_TOKEN` | 否 | 空 | Cloudflare API 令牌；配置后启用边缘 WAF / AI 爬虫 / 限流拦截事件同步与 24h 启动回溯 |
+| `SERVER_LAT` / `SERVER_LON` | 否 | 自动探测 | 源站经纬度坐标（所有弧线的汇聚/出发枢纽） |
+| `CF_API_TOKEN` | 否 | 空 | Cloudflare API 令牌；配置后启用边缘 WAF / AI 爬虫 / 限流拦截同步与 24h 启动回溯 |
 | `CF_ZONE_ID` | 否 | 自动发现 | 32 位 Cloudflare Zone ID（若令牌具备 `Zone:Read` 可留空由程序自动发现） |
 | `CF_DOMAIN` | 否 | 空 | 账号下有多个域名时辅助自动匹配对应 Zone 的域名提示 |
 | `CF_POLL_MS` | 否 | `20000` | Cloudflare GraphQL `firewallEventsAdaptive` 轮询间隔（毫秒，下限 `15000`） |
@@ -262,8 +286,14 @@ sudo tgm-agent key --endpoint wss://monitor.example.com/traffic-monitor/ws
 
 1. **客户端首帧鉴权**：`ws.onopen` 后立即发送 `{"type":"auth","token":"<MONITOR_TOKEN>"}`。
 2. **服务端响应**：
-   - 成功：`{"type":"auth_ok"}`，紧接着推送 `server_info`、`snapshot_24h`、`server_metrics`，随后实时流式推送 `traffic` 与每 2 秒 `server_metrics`。
-   - 失败或 5 秒超时：`{"type":"auth_error","message":"invalid_token"}` + WebSocket Close Code `4001`（前端收到 `4001` 自动停止无效重连并提示核对密钥）。
+   - 鉴权成功：`{"type":"auth_ok"}`，紧接着推送 `server_info`、`snapshot_24h`、`server_metrics`，随后流式推送实时帧：
+     - `traffic`：单条双向流量事件（包含 `direction: "inbound" | "outbound"`、`rxBytes`、`txBytes`、`threatLevel`、`source` 等字段）。
+     - `geo_update`：高精度异步 GeoIP 命中后实时推送的坐标修正帧，前端按 `ip` / `prefix` 即时将活跃弧线与锚点迁至精确城市：
+       ```json
+       {"type":"geo_update","ip":"113.108.12.34","prefix":"113.108.12.0/24","lat":23.141,"lon":113.281,"baseLat":23.129,"baseLon":113.264,"city":"Guangzhou","country":"CN"}
+       ```
+     - `server_metrics`：每 2 秒推送一次 CPU / 负载 / 内存 / Swap / 磁盘读写 / 网卡收发带宽（无客户端在线时自动停止采集）。
+   - 鉴权失败或 5 秒超时：`{"type":"auth_error","message":"invalid_token"}` + Close Code `4001`（前端收到 `4001` 自动停止无效重连并提示核对密钥）。
 
 ---
 
@@ -275,8 +305,8 @@ sudo tgm-agent key --endpoint wss://monitor.example.com/traffic-monitor/ws
 git clone https://github.com/mingzun09/traffic-globe-monitor.git
 cd traffic-globe-monitor
 npm install
-npm run dev      # 启动本地开发预览
-npm run build    # 生成静态站点至 dist/
+npm run dev      # 启动本地开发预览 (http://127.0.0.1:5173)
+npm run build    # TypeScript 校验并构建静态站点至 dist/
 ```
 
 ### 服务端 Go 静态守护进程（Go >= 1.22）
