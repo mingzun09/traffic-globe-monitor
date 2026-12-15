@@ -198,6 +198,27 @@ export interface I18nDict {
   btnResetDefault: string;
   btnCancel: string;
   btnApply: string;
+  // IP Inspector & Pinned Arc Spotlight
+  inspTitle: string;
+  inspArcPinned: string;
+  inspFocusArc: string;
+  inspClose: string;
+  inspCopyIpAria: string;
+  inspCopied: string;
+  inspCopyFailed: string;
+  inspLoading: string;
+  inspPrivateNote: string;
+  inspErrorNote: string;
+  inspGeo: string;
+  inspAsn: string;
+  inspIsp: string;
+  inspOrg: string;
+  inspDomainProto: string;
+  inspCoordTz: string;
+  inspSourceProvider: string;
+  inspExternalSites: string;
+  inspBurstMeta: string;
+  inspUnknown: string;
   weekdays: readonly [string, string, string, string, string, string, string];
 }
 
@@ -310,7 +331,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     filterLarge: '≥1 MB',
     btnPause: '暂停',
     btnResume: '继续',
-    feedHint: '点击任意记录可将视角定位至来源 IP 坐标',
+    feedHint: '点击高频 IP 或事件记录：高亮显示专属弧线并查询公开 IP 详情',
     badgeCfEdge: 'CF 边缘',
     ttlPersistent: '长连接',
     ttlFaded: '已淡出',
@@ -375,6 +396,26 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnResetDefault: '恢复演示默认',
     btnCancel: '取消',
     btnApply: '保存并应用',
+    inspTitle: 'IP 弧线追踪与公开情报',
+    inspArcPinned: '弧线已高亮聚焦',
+    inspFocusArc: '居中弧线',
+    inspClose: '退出聚焦',
+    inspCopyIpAria: '复制 IP 地址',
+    inspCopied: '已复制',
+    inspCopyFailed: '复制失败',
+    inspLoading: '正在从公开 IP 情报接口查询详细信息...',
+    inspPrivateNote: '该地址属于局域网或 RFC 保留网段，无公网归属记录',
+    inspErrorNote: '公开接口暂不可达，可直接点击下方公开网站查看完整详情',
+    inspGeo: '公开归属地',
+    inspAsn: '自治系统 ASN',
+    inspIsp: '运营商 ISP',
+    inspOrg: '所属机构',
+    inspDomainProto: '域名 / 协议',
+    inspCoordTz: '坐标 / 时区',
+    inspSourceProvider: '情报来源',
+    inspExternalSites: '公开网站查询',
+    inspBurstMeta: '60s 累计 {req} 包 / {sec}s · {bytes}',
+    inspUnknown: '暂无数据',
     weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
   },
   'zh-TW': {
@@ -485,7 +526,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     filterLarge: '≥1 MB',
     btnPause: '暫停',
     btnResume: '繼續',
-    feedHint: '點擊任意記錄可將視角定位至來源 IP 座標',
+    feedHint: '點擊高頻 IP 或事件記錄：高亮顯示專屬弧線並查詢公開 IP 詳情',
     badgeCfEdge: 'CF 邊緣',
     ttlPersistent: '長連線',
     ttlFaded: '已淡出',
@@ -550,6 +591,26 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnResetDefault: '恢復展示預設',
     btnCancel: '取消',
     btnApply: '儲存並套用',
+    inspTitle: 'IP 弧線追蹤與公開情報',
+    inspArcPinned: '弧線已高亮聚焦',
+    inspFocusArc: '置中弧線',
+    inspClose: '結束聚焦',
+    inspCopyIpAria: '複製 IP 位址',
+    inspCopied: '已複製',
+    inspCopyFailed: '複製失敗',
+    inspLoading: '正在從公開 IP 情報介面查詢詳細資訊...',
+    inspPrivateNote: '該位址屬於內網或 RFC 保留網段，無公網歸屬記錄',
+    inspErrorNote: '公開介面暫時無法連線，可直接點擊下方公開網站檢視完整詳情',
+    inspGeo: '公開歸屬地',
+    inspAsn: '自治系統 ASN',
+    inspIsp: '電信商 ISP',
+    inspOrg: '所屬機構',
+    inspDomainProto: '網域 / 協定',
+    inspCoordTz: '座標 / 時區',
+    inspSourceProvider: '情報來源',
+    inspExternalSites: '公開網站查詢',
+    inspBurstMeta: '60s 累計 {req} 包 / {sec}s · {bytes}',
+    inspUnknown: '暫無資料',
     weekdays: ['週日', '週一', '週二', '週三', '週四', '週五', '週六'],
   },
   en: {
@@ -660,7 +721,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     filterLarge: '≥1 MB',
     btnPause: 'Pause',
     btnResume: 'Resume',
-    feedHint: 'Click any event row to focus the 3D globe on source coordinates',
+    feedHint: 'Click any burst IP or event row to spotlight its 3D arc & public IP intel',
     badgeCfEdge: 'CF Edge',
     ttlPersistent: 'Keep-Alive',
     ttlFaded: 'Faded',
@@ -725,6 +786,26 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnResetDefault: 'Reset Demo Defaults',
     btnCancel: 'Cancel',
     btnApply: 'Save & Connect',
+    inspTitle: 'Arc Spotlight & Public IP Intel',
+    inspArcPinned: 'Arc Highlighted',
+    inspFocusArc: 'Frame Arc',
+    inspClose: 'Dismiss',
+    inspCopyIpAria: 'Copy IP address',
+    inspCopied: 'Copied',
+    inspCopyFailed: 'Copy failed',
+    inspLoading: 'Querying public IP intelligence...',
+    inspPrivateNote: 'Private or RFC-reserved IP range (no public routing record)',
+    inspErrorNote: 'Inline public API unavailable — use the public lookup links below',
+    inspGeo: 'Location',
+    inspAsn: 'ASN',
+    inspIsp: 'ISP',
+    inspOrg: 'Organization',
+    inspDomainProto: 'Domain / IP',
+    inspCoordTz: 'Coords / TZ',
+    inspSourceProvider: 'Intel Feed',
+    inspExternalSites: 'Public Sites',
+    inspBurstMeta: '{req} reqs / {sec}s · {bytes} (60s)',
+    inspUnknown: 'N/A',
     weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   },
   ja: {
@@ -835,7 +916,7 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     filterLarge: '≥1 MB',
     btnPause: '一時停止',
     btnResume: '再開',
-    feedHint: '行をクリックすると発信元IPの座標へフォーカスします',
+    feedHint: '高頻度 IP やイベントをクリックするとアークを強調表示し公開 IP 情報を照会します',
     badgeCfEdge: 'CF Edge',
     ttlPersistent: '持続接続',
     ttlFaded: '減衰済',
@@ -900,6 +981,26 @@ const DICTS: Record<LocaleCode, I18nDict> = {
     btnResetDefault: 'デモ初期値に戻す',
     btnCancel: 'キャンセル',
     btnApply: '保存して接続',
+    inspTitle: 'アーク追跡・公開 IP インテリジェンス',
+    inspArcPinned: 'アーク強調中',
+    inspFocusArc: 'アーク中央',
+    inspClose: '閉じる',
+    inspCopyIpAria: 'IPアドレスをコピー',
+    inspCopied: 'コピー済',
+    inspCopyFailed: '失敗',
+    inspLoading: '公開 IP データベースから詳細情報を取得中...',
+    inspPrivateNote: 'プライベートまたは RFC 予約済みアドレスです',
+    inspErrorNote: '公開 API に接続できませんでした。下の公開サイトから詳細を確認できます',
+    inspGeo: '所在地',
+    inspAsn: 'ASN',
+    inspIsp: 'ISP / 回線',
+    inspOrg: '組織',
+    inspDomainProto: 'ドメイン / IP',
+    inspCoordTz: '座標 / TZ',
+    inspSourceProvider: '情報ソース',
+    inspExternalSites: '公開サイト照会',
+    inspBurstMeta: '60s 合計 {req}件/{sec}s · {bytes}',
+    inspUnknown: '情報なし',
     weekdays: ['日', '月', '火', '水', '木', '金', '土'],
   },
 };

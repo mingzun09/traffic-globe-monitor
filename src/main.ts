@@ -1,6 +1,6 @@
 import './styles.css';
 import { TrafficFeedController, type FeedStatusKind } from './dataFeed';
-import { GlobeEngine, type DirectionFilter, type HoverInfo } from './globeEngine';
+import { GlobeEngine, type DirectionFilter, type HoverInfo, type InspectedArcTarget } from './globeEngine';
 import {
   applyStaticDomI18n,
   getLocale,
@@ -11,6 +11,7 @@ import {
   t,
   type LocalePreference,
 } from './i18n';
+import { buildPublicIpLinks, lookupPublicIpIntel, type IpIntelRecord } from './ipIntel';
 import { ThreatDetector } from './threatDetector';
 import {
   classifyTrafficTier,
@@ -33,6 +34,8 @@ import {
   type FeedConfig,
   type ServerMetrics,
   type ServerNode,
+  type ThreatLevel,
+  type TrafficDirection,
   type TrafficEvent,
   type TrafficTierKey,
 } from './types';
@@ -124,6 +127,113 @@ function setText(node: Element, next: string): void {
   }
 }
 
+let supportsDisplayTransition: boolean | undefined;
+function canTransitionDisplay(): boolean {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+function showAnimatedPanel(panel: HTMLElement): void {
+  panel.removeAttribute('data-closing');
+  panel.hidden = false;
+}
+
+async function hideAnimatedPanel(panel: HTMLElement): Promise<void> {
+  if (panel.hidden) return;
+  if (canTransitionDisplay()) {
+    panel.hidden = true;
+    return;
+  }
+  panel.setAttribute('data-closing', '');
+  const animations = typeof panel.getAnimations === 'function' ? panel.getAnimations() : [];
+  if (animations.length > 0) {
+    await Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise((r) => window.setTimeout(r, 350)),
+    ]);
+  }
+  if (panel.hasAttribute('data-closing')) {
+    panel.removeAttribute('data-closing');
+    panel.hidden = true;
+  }
+}
+
+const copyTimers = new WeakMap<HTMLButtonElement, number>();
+let lastCopyAnnouncement = '';
+
+function reportCopyStatus(button: HTMLButtonElement, ok: boolean): void {
+  const tip = button.nextElementSibling as HTMLElement | null;
+  const icon = button.querySelector('.btn-copy-ip__icon') as HTMLElement | null;
+  const prev = copyTimers.get(button);
+  if (prev !== undefined) window.clearTimeout(prev);
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let msg = ok ? t('inspCopied') : t('inspCopyFailed');
+  if (msg === lastCopyAnnouncement) msg += '\u00A0';
+  lastCopyAnnouncement = msg;
+  if (tip) tip.textContent = '';
+  void button.offsetWidth;
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  if (icon) icon.textContent = ok ? '✓' : '!';
+  if (tip) requestAnimationFrame(() => (tip.textContent = msg));
+  copyTimers.set(
+    button,
+    window.setTimeout(() => {
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      if (icon) icon.textContent = '⧉';
+      if (tip) tip.textContent = '';
+    }, 1800),
+  );
+}
+
+async function handleCopyCommand(button: HTMLButtonElement, target: HTMLElement): Promise<void> {
+  const text = target.matches('input, textarea')
+    ? (target as HTMLInputElement).value.trim()
+    : (target.textContent ?? '').trim();
+  if (!text || text === '--') return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopyStatus(button, true);
+  } catch {
+    reportCopyStatus(button, false);
+  }
+}
+
+// 遵循 Invoker Commands 规范：原生支持用 command 捕获监听，旧浏览器单路径降级 click（永不双触发）
+if ('CommandEvent' in window) {
+  document.addEventListener(
+    'command',
+    (ev) => {
+      const cmdEv = ev as Event & { command?: string; source?: HTMLElement | null };
+      if (cmdEv.command === '--copy' && cmdEv.source instanceof HTMLButtonElement && ev.target instanceof HTMLElement) {
+        void handleCopyCommand(cmdEv.source, ev.target);
+      }
+    },
+    true,
+  );
+} else {
+  document.addEventListener('click', (ev) => {
+    if (ev.defaultPrevented) return;
+    const targetEl = ev.target as Element | null;
+    const btn = targetEl?.closest?.('button[command="--copy"]') as HTMLButtonElement | null;
+    if (!btn) return;
+    const forId = btn.getAttribute('commandfor');
+    const target = forId ? document.getElementById(forId) : null;
+    if (target) void handleCopyCommand(btn, target);
+  });
+}
+
 function formatCoord(lat: number, lon: number): string {
   const latStr = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}`;
   const lonStr = `${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
@@ -208,6 +318,18 @@ function main(): void {
   const cfgFeedEndpoint = document.getElementById('cfg-feed-endpoint') as HTMLInputElement;
   const cfgFeedToken = document.getElementById('cfg-feed-token') as HTMLInputElement;
 
+  const ipInspector = document.getElementById('ip-inspector') as HTMLElement;
+  const inspectorDot = document.getElementById('inspector-dot') as HTMLSpanElement;
+  const inspectorIpEl = document.getElementById('inspector-ip') as HTMLElement;
+  const inspectorDirBadge = document.getElementById('inspector-dir-badge') as HTMLSpanElement;
+  const inspectorContext = document.getElementById('inspector-context') as HTMLDivElement;
+  const inspectorThreat = document.getElementById('inspector-threat') as HTMLDivElement;
+  const inspectorStatus = document.getElementById('inspector-status') as HTMLDivElement;
+  const inspectorGrid = document.getElementById('inspector-grid') as HTMLDListElement;
+  const inspectorLinks = document.getElementById('inspector-links') as HTMLDivElement;
+  const btnInspectorFocus = document.getElementById('btn-inspector-focus') as HTMLButtonElement;
+  const btnInspectorClose = document.getElementById('btn-inspector-close') as HTMLButtonElement;
+
   langSelect.value = getLocalePreference();
 
   let serverNode = loadServerConfig();
@@ -225,8 +347,34 @@ function main(): void {
     country: string;
     lat: number;
     lon: number;
+    lastDirection: TrafficDirection;
+    maxThreatLevel: ThreatLevel;
+    lastThreatReason?: string;
     entries: Array<{ ts: number; bytes: number; status: number; path: string }>;
   }
+
+  interface ActiveInspection {
+    key: string;
+    kind: 'event' | 'burst';
+    accentHex: string;
+    target: InspectedArcTarget;
+    event?: TrafficEvent;
+    burst?: {
+      reqCount: number;
+      spanSec: number;
+      totalBytes: number;
+      rate429: number;
+      topPath: string;
+      firstTs: number;
+      lastTs: number;
+      threatReason?: string;
+    };
+    intel: IpIntelRecord | null;
+    loading: boolean;
+  }
+
+  let activeInspect: ActiveInspection | null = null;
+  let intelAbortCtrl: AbortController | null = null;
 
   const recentEvents: TrafficEvent[] = [];
   const ipBurstMap = new Map<string, IpBurstRecord>();
@@ -495,9 +643,16 @@ function main(): void {
     const visual = resolveArcVisualStyle(ev);
     const isThreat = ev.threatLevel === 'high' || ev.threatLevel === 'critical';
     const li = el('li', isThreat ? 'feed-item feed-item--threat' : 'feed-item');
+    const inspectKey = `ev:${ev.id}`;
     li.style.setProperty('--tier-color', visual.hex);
     li.dataset.eventTs = String(ev.ts);
     li.dataset.persistent = ev.persistent ? '1' : '0';
+    li.dataset.inspectKey = inspectKey;
+    li.tabIndex = 0;
+    li.setAttribute('role', 'button');
+    if (activeInspect?.key === inspectKey) {
+      li.classList.add('is-selected');
+    }
 
     const top = el('div', 'feed-item__top');
     const left = el('div', 'feed-item__head');
@@ -538,10 +693,292 @@ function main(): void {
       li.append(el('div', 'feed-item__reason', ev.threatReason));
     }
 
-    li.addEventListener('click', () => {
-      globe.focusLatLon(ev.lat, ev.lon, 2.45);
+    const triggerInspect = (): void => {
+      toggleInspectEvent(ev);
+    };
+    li.addEventListener('click', triggerInspect);
+    li.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        triggerInspect();
+      }
     });
     return li;
+  }
+
+  function syncSelectedRows(): void {
+    const key = activeInspect?.key ?? '';
+    for (const child of feedList.children) {
+      const li = child as HTMLLIElement;
+      li.classList.toggle('is-selected', Boolean(key) && li.dataset.inspectKey === key);
+    }
+    for (const child of burstList.children) {
+      const li = child as HTMLLIElement;
+      li.classList.toggle('is-selected', Boolean(key) && li.dataset.inspectKey === key);
+    }
+  }
+
+  function makeInspectorKv(label: string, value: string): HTMLDivElement {
+    const wrap = el('div', 'ip-inspector__kv');
+    const dt = el('dt', undefined, label);
+    const dd = el('dd', undefined, value);
+    dd.title = value;
+    wrap.append(dt, dd);
+    return wrap;
+  }
+
+  function renderInspectorContent(): void {
+    if (!activeInspect) return;
+    const insp = activeInspect;
+    const { target } = insp;
+
+    ipInspector.style.setProperty('--inspector-accent', insp.accentHex);
+    inspectorDot.style.background = insp.accentHex;
+    setText(inspectorIpEl, target.ip);
+
+    const isThreat = target.threatLevel === 'high' || target.threatLevel === 'critical';
+    inspectorDirBadge.className = isThreat
+      ? 'dir-badge dir-badge--threat'
+      : target.direction === 'outbound'
+        ? 'dir-badge dir-badge--out'
+        : 'dir-badge dir-badge--in';
+    setText(
+      inspectorDirBadge,
+      isThreat ? t('tierThreat') : target.direction === 'outbound' ? t('dirOutbound') : t('dirInbound'),
+    );
+
+    if (insp.kind === 'event' && insp.event) {
+      const ev = insp.event;
+      const hasDual = typeof ev.rxBytes === 'number' && typeof ev.txBytes === 'number' && ev.rxBytes > 0 && ev.txBytes > 0;
+      const sz = hasDual ? `↓${formatBytes(ev.rxBytes!)} / ↑${formatBytes(ev.txBytes!)}` : formatBytes(ev.bytes);
+      setText(
+        inspectorContext,
+        `${ev.method} ${ev.path} · HTTP ${ev.status} · ${sz} · ${formatDateTime(ev.ts)}`,
+      );
+      if (ev.threatReason) {
+        inspectorThreat.hidden = false;
+        setText(inspectorThreat, ev.threatReason);
+      } else {
+        inspectorThreat.hidden = true;
+      }
+    } else if (insp.burst) {
+      const b = insp.burst;
+      const statsStr = t('inspBurstMeta', {
+        req: b.reqCount,
+        sec: b.spanSec,
+        bytes: formatBytes(b.totalBytes),
+      });
+      const rateTag = b.rate429 > 0 ? ` · 429×${b.rate429}` : '';
+      setText(inspectorContext, `${b.topPath} · ${statsStr}${rateTag} · ${formatDateTime(b.lastTs)}`);
+      if (b.threatReason) {
+        inspectorThreat.hidden = false;
+        setText(inspectorThreat, b.threatReason);
+      } else {
+        inspectorThreat.hidden = true;
+      }
+    }
+
+    // 渲染公开情报状态与详细字段
+    inspectorGrid.replaceChildren();
+    if (insp.loading) {
+      inspectorStatus.hidden = false;
+      inspectorStatus.className = 'ip-inspector__status is-loading';
+      setText(inspectorStatus, t('inspLoading'));
+      inspectorGrid.append(
+        makeInspectorKv(t('inspGeo'), `${localizeCity(target.city)} (${target.country})`),
+        makeInspectorKv(t('inspCoordTz'), formatCoord(target.lat, target.lon)),
+      );
+    } else if (insp.intel?.status === 'private') {
+      inspectorStatus.hidden = false;
+      inspectorStatus.className = 'ip-inspector__status';
+      setText(inspectorStatus, t('inspPrivateNote'));
+      inspectorGrid.append(
+        makeInspectorKv(t('inspGeo'), `${localizeCity(target.city)} (${target.country})`),
+        makeInspectorKv(t('inspDomainProto'), `${insp.intel.ipVersion ?? 'IP'} · ${insp.intel.provider}`),
+      );
+    } else if (insp.intel?.status === 'ok') {
+      inspectorStatus.hidden = true;
+      const d = insp.intel;
+      const locParts = [d.country, d.region, d.city].filter((x, idx, arr) => x && arr.indexOf(x) === idx);
+      const locText = `${d.flagEmoji ? `${d.flagEmoji} ` : ''}${locParts.join(' · ') || `${localizeCity(target.city)} (${target.country})`}`;
+      const asnText = d.asn || t('inspUnknown');
+      const ispText = d.isp || d.org || t('inspUnknown');
+      const orgText = d.org || d.isp || t('inspUnknown');
+      const domainProto = [d.domain, d.ipVersion].filter(Boolean).join(' · ') || t('inspUnknown');
+      const coordStr =
+        typeof d.lat === 'number' && typeof d.lon === 'number'
+          ? formatCoord(d.lat, d.lon)
+          : formatCoord(target.lat, target.lon);
+      const tzStr = [d.timezone, d.utcOffset ? `UTC${d.utcOffset}` : ''].filter(Boolean).join(' ');
+      const coordTz = tzStr ? `${coordStr} · ${tzStr}` : coordStr;
+
+      inspectorGrid.append(
+        makeInspectorKv(t('inspGeo'), locText),
+        makeInspectorKv(t('inspAsn'), `${asnText} (${d.provider})`),
+        makeInspectorKv(t('inspIsp'), ispText),
+        makeInspectorKv(t('inspOrg'), orgText),
+        makeInspectorKv(t('inspDomainProto'), domainProto),
+        makeInspectorKv(t('inspCoordTz'), coordTz),
+      );
+    } else {
+      inspectorStatus.hidden = false;
+      inspectorStatus.className = 'ip-inspector__status';
+      setText(inspectorStatus, t('inspErrorNote'));
+      inspectorGrid.append(
+        makeInspectorKv(t('inspGeo'), `${localizeCity(target.city)} (${target.country})`),
+        makeInspectorKv(t('inspCoordTz'), formatCoord(target.lat, target.lon)),
+      );
+    }
+
+    // 公开权威网站一键深度查询链接
+    inspectorLinks.replaceChildren();
+    const links = buildPublicIpLinks(target.ip);
+    for (const item of links) {
+      const a = document.createElement('a');
+      a.className = 'ip-ext-link';
+      a.href = item.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = `${item.label} ↗`;
+      inspectorLinks.append(a);
+    }
+  }
+
+  function closeInspector(): void {
+    if (intelAbortCtrl) {
+      intelAbortCtrl.abort();
+      intelAbortCtrl = null;
+    }
+    activeInspect = null;
+    globe.clearInspection();
+    void hideAnimatedPanel(ipInspector);
+    lastBurstSignature = '';
+    syncSelectedRows();
+  }
+
+  function openInspector(next: Omit<ActiveInspection, 'intel' | 'loading'>): void {
+    if (activeInspect?.key === next.key) {
+      closeInspector();
+      return;
+    }
+    if (intelAbortCtrl) {
+      intelAbortCtrl.abort();
+    }
+    const ctrl = new AbortController();
+    intelAbortCtrl = ctrl;
+
+    activeInspect = {
+      ...next,
+      intel: null,
+      loading: true,
+    };
+
+    globe.inspectArc(next.target, true);
+    showAnimatedPanel(ipInspector);
+    renderInspectorContent();
+    lastBurstSignature = '';
+    syncSelectedRows();
+
+    const targetKey = next.key;
+    void lookupPublicIpIntel(next.target.ip, ctrl.signal)
+      .then((intel) => {
+        if (ctrl.signal.aborted || !activeInspect || activeInspect.key !== targetKey) return;
+        activeInspect.intel = intel;
+        activeInspect.loading = false;
+        renderInspectorContent();
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted || !activeInspect || activeInspect.key !== targetKey) return;
+        activeInspect.intel = { ip: next.target.ip, status: 'error', provider: 'fallback' };
+        activeInspect.loading = false;
+        renderInspectorContent();
+      });
+  }
+
+  function toggleInspectEvent(ev: TrafficEvent): void {
+    const visual = resolveArcVisualStyle(ev);
+    openInspector({
+      key: `ev:${ev.id}`,
+      kind: 'event',
+      accentHex: visual.hex,
+      target: {
+        id: ev.id,
+        ip: ev.ip,
+        lat: ev.lat,
+        lon: ev.lon,
+        city: ev.city,
+        country: ev.country,
+        direction: visual.direction,
+        bytes: ev.bytes,
+        threatLevel: ev.threatLevel,
+      },
+      event: ev,
+    });
+  }
+
+  function toggleInspectBurst(item: {
+    rec: IpBurstRecord;
+    reqCount: number;
+    totalBytes: number;
+    rate429: number;
+    spanSec: number;
+    firstTs: number;
+    lastTs: number;
+    topPath: string;
+    color: string;
+  }): void {
+    const threatLevel: ThreatLevel =
+      item.rate429 >= 6
+        ? 'critical'
+        : item.rec.maxThreatLevel !== 'none'
+          ? item.rec.maxThreatLevel
+          : item.rate429 >= 2
+            ? 'high'
+            : 'none';
+    const visual = resolveArcVisualStyle({
+      id: `burst-${item.rec.ip}`,
+      ts: item.lastTs,
+      ip: item.rec.ip,
+      lat: item.rec.lat,
+      lon: item.rec.lon,
+      city: item.rec.city,
+      country: item.rec.country,
+      bytes: item.totalBytes,
+      direction: threatLevel === 'high' || threatLevel === 'critical' ? 'inbound' : item.rec.lastDirection,
+      method: 'POST',
+      path: item.topPath,
+      status: item.rate429 > 0 ? 429 : 200,
+      ua: '',
+      threatLevel,
+    });
+    openInspector({
+      key: `burst:${item.rec.ip}`,
+      kind: 'burst',
+      accentHex: visual.hex,
+      target: {
+        id: `burst-${item.rec.ip}`,
+        ip: item.rec.ip,
+        lat: item.rec.lat,
+        lon: item.rec.lon,
+        city: item.rec.city,
+        country: item.rec.country,
+        direction: visual.direction,
+        bytes: item.totalBytes,
+        threatLevel,
+      },
+      burst: {
+        reqCount: item.reqCount,
+        spanSec: item.spanSec,
+        totalBytes: item.totalBytes,
+        rate429: item.rate429,
+        topPath: item.topPath,
+        firstTs: item.firstTs,
+        lastTs: item.lastTs,
+        threatReason:
+          item.rec.lastThreatReason ||
+          (item.rate429 >= 4 ? t('reasonFlood429', { n: item.rate429 }) : undefined),
+      },
+    });
   }
 
   function updateTtlBadge(badge: HTMLElement, ts: number, persistent: boolean, nowMs: number): void {
@@ -576,6 +1013,7 @@ function main(): void {
   }
 
   function recordIpBurst(ev: TrafficEvent): void {
+    const dir = resolveEventDirection(ev);
     let rec = ipBurstMap.get(ev.ip);
     if (!rec) {
       rec = {
@@ -584,6 +1022,9 @@ function main(): void {
         country: ev.country,
         lat: ev.lat,
         lon: ev.lon,
+        lastDirection: dir,
+        maxThreatLevel: ev.threatLevel,
+        lastThreatReason: ev.threatReason,
         entries: [],
       };
       ipBurstMap.set(ev.ip, rec);
@@ -592,6 +1033,11 @@ function main(): void {
     rec.lon = ev.lon;
     rec.city = ev.city;
     rec.country = ev.country;
+    rec.lastDirection = dir;
+    if (ev.threatLevel === 'critical') rec.maxThreatLevel = 'critical';
+    else if (ev.threatLevel === 'high' && rec.maxThreatLevel !== 'critical') rec.maxThreatLevel = 'high';
+    else if (ev.threatLevel === 'medium' && rec.maxThreatLevel === 'none') rec.maxThreatLevel = 'medium';
+    if (ev.threatReason) rec.lastThreatReason = ev.threatReason;
     rec.entries.push({ ts: ev.ts, bytes: ev.bytes, status: ev.status, path: ev.path });
     if (rec.entries.length > 300) rec.entries.shift();
   }
@@ -648,8 +1094,8 @@ function main(): void {
     const top = candidates.slice(0, 12);
     setText(burstCountTag, t('burstTagCount', { n: candidates.length }));
 
-    // 签名去重：高频源列表数据与语言未变化时跳过 DOM 重建，杜绝周期性重排与文本闪烁
-    let sig = `${getLocale()}|${candidates.length}`;
+    // 签名去重：高频源列表数据、语言与选中状态未变化时跳过 DOM 重建，杜绝周期性重排与文本闪烁
+    let sig = `${getLocale()}|${candidates.length}|${activeInspect?.key ?? ''}`;
     for (let i = 0; i < top.length; i++) {
       const it = top[i];
       sig += `|${it.rec.ip}:${it.reqCount}:${it.totalBytes}:${it.rate429}:${it.lastTs}`;
@@ -684,7 +1130,14 @@ function main(): void {
       }
 
       const li = el('li', 'burst-item');
+      const inspectKey = `burst:${item.rec.ip}`;
       li.style.setProperty('--burst-color', color);
+      li.dataset.inspectKey = inspectKey;
+      li.tabIndex = 0;
+      li.setAttribute('role', 'button');
+      if (activeInspect?.key === inspectKey) {
+        li.classList.add('is-selected');
+      }
 
       const row1 = el('div', 'burst-item__row1');
       const idWrap = el('div', 'burst-item__id');
@@ -723,8 +1176,15 @@ function main(): void {
       bar.style.width = `${Math.max(12, Math.round((item.score / maxScore) * 100))}%`;
 
       li.append(row1, row2, row3, bar);
-      li.addEventListener('click', () => {
-        globe.focusLatLon(item.rec.lat, item.rec.lon, 2.2);
+      const triggerBurstInspect = (): void => {
+        toggleInspectBurst({ ...item, color });
+      };
+      li.addEventListener('click', triggerBurstInspect);
+      li.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerBurstInspect();
+        }
       });
       frag.append(li);
     }
@@ -1008,7 +1468,22 @@ function main(): void {
     if (lastMetricsSnapshot) updateServerMetricsUI(lastMetricsSnapshot, false);
     setText(btnPauseFeed, feedPaused ? t('btnResume') : t('btnPause'));
     rebuildFeedList();
+    if (activeInspect) renderInspectorContent();
     refreshPeriodicUI(Date.now());
+  });
+
+  btnInspectorFocus.addEventListener('click', () => {
+    globe.focusInspectedArc();
+  });
+
+  btnInspectorClose.addEventListener('click', () => {
+    closeInspector();
+  });
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && activeInspect && !configDialog.open) {
+      closeInspector();
+    }
   });
 
   toggle24h.addEventListener('change', () => {

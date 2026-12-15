@@ -301,6 +301,59 @@
         <span data-i18n="footerControlsHint">拖拽旋转 · 滚轮缩放（弧线粗细自适应） · 悬停节点查看详情</span>
       </footer>
 
+      <!-- 选中记录弧线聚焦与公开 IP 情报浮卡 -->
+      <section
+        id="ip-inspector"
+        class="ip-inspector"
+        aria-labelledby="inspector-ip"
+        hidden
+      >
+        <div class="ip-inspector__head">
+          <div class="ip-inspector__title-group">
+            <span class="ip-inspector__dot" id="inspector-dot" aria-hidden="true"></span>
+            <code class="ip-inspector__ip" id="inspector-ip">--</code>
+            <span class="copy-wrap">
+              <button
+                type="button"
+                class="btn-copy-ip"
+                id="btn-copy-inspector-ip"
+                command="--copy"
+                commandfor="inspector-ip"
+                data-i18n-aria="inspCopyIpAria"
+                aria-label="复制 IP 地址"
+              >
+                <span class="btn-copy-ip__icon" aria-hidden="true">⧉</span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+            <span class="dir-badge dir-badge--in" id="inspector-dir-badge">--</span>
+            <span class="ip-inspector__pin-tag" data-i18n="inspArcPinned">弧线已高亮聚焦</span>
+          </div>
+          <div class="ip-inspector__actions">
+            <button type="button" class="btn-mini" id="btn-inspector-focus" data-i18n="inspFocusArc">居中弧线</button>
+            <button
+              type="button"
+              class="btn-mini btn-mini--close"
+              id="btn-inspector-close"
+              data-i18n-title="inspClose"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div class="ip-inspector__context" id="inspector-context"></div>
+        <div class="ip-inspector__threat" id="inspector-threat" hidden></div>
+        <div class="ip-inspector__status" id="inspector-status" hidden></div>
+        <dl class="ip-inspector__grid" id="inspector-grid"></dl>
+
+        <div class="ip-inspector__links-row">
+          <span class="ip-inspector__links-label" data-i18n="inspExternalSites">公开网站查询</span>
+          <div class="ip-inspector__links" id="inspector-links"></div>
+        </div>
+      </section>
+
       <!-- 服务器接入与一键部署模态弹窗 -->
       <dialog id="config-dialog" class="config-dialog" closedby="any" aria-labelledby="config-dialog-title">
         <div class="dialog-header">

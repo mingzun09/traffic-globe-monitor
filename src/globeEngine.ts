@@ -7,6 +7,7 @@ import {
   resolveArcVisualStyle,
   type Aggregate24hArc,
   type ServerNode,
+  type ThreatLevel,
   type TrafficDirection,
   type TrafficEvent,
 } from './types';
@@ -15,10 +16,108 @@ const EARTH_RADIUS = 1.0;
 const MAX_LIVE_ARCS = 96;
 const MAX_DOT_INSTANCES = 200;
 const MAX_RING_INSTANCES = 110;
-const MAX_PULSE_INSTANCES = 200;
+const MAX_PULSE_INSTANCES = 210;
 
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** 构造贴合弧线切线的细长彗尾流光几何体（尾尖 y=-0.048 渐细，头部 y=+0.008 圆润） */
+function createCometStreakGeometry(): THREE.LatheGeometry {
+  const profile: THREE.Vector2[] = [
+    new THREE.Vector2(0.0001, -0.048),
+    new THREE.Vector2(0.0007, -0.036),
+    new THREE.Vector2(0.0016, -0.022),
+    new THREE.Vector2(0.0025, -0.009),
+    new THREE.Vector2(0.0031, -0.001),
+    new THREE.Vector2(0.0029, 0.003),
+    new THREE.Vector2(0.0018, 0.0065),
+    new THREE.Vector2(0.0001, 0.0085),
+  ];
+  return new THREE.LatheGeometry(profile, 12);
+}
+
+const COMET_VERTEX_SHADER = `
+  varying vec2 vUv;
+  varying vec3 vColor;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vUv = uv;
+    #ifdef USE_INSTANCING_COLOR
+      vColor = instanceColor;
+    #else
+      vColor = vec3(1.0);
+    #endif
+    vec4 mvPos = vec4(position, 1.0);
+    #ifdef USE_INSTANCING
+      mvPos = instanceMatrix * mvPos;
+    #endif
+    mvPos = modelViewMatrix * mvPos;
+    vViewPos = -mvPos.xyz;
+    #ifdef USE_INSTANCING
+      vNormalView = normalize(normalMatrix * mat3(instanceMatrix[0].xyz, instanceMatrix[1].xyz, instanceMatrix[2].xyz) * normal);
+    #else
+      vNormalView = normalize(normalMatrix * normal);
+    #endif
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const COMET_FRAGMENT_SHADER = `
+  varying vec2 vUv;
+  varying vec3 vColor;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    float tail = smoothstep(0.0, 0.85, vUv.y);
+    float tailGlow = pow(tail, 2.2);
+    float noseSoft = 1.0 - smoothstep(0.92, 1.0, vUv.y) * 0.22;
+    vec3 viewDir = normalize(vViewPos);
+    float center = pow(max(abs(dot(normalize(vNormalView), viewDir)), 0.0), 0.72);
+    float headHot = smoothstep(0.68, 0.96, vUv.y) * center;
+    vec3 col = mix(vColor, mix(vColor, vec3(0.94, 0.98, 1.0), 0.36), headHot);
+    float alpha = tailGlow * noseSoft * (0.34 + 0.66 * center) * 0.94;
+    gl_FragColor = vec4(col * alpha, alpha);
+  }
+`;
+
+const HALO_FRAGMENT_SHADER = `
+  varying vec2 vUv;
+  varying vec3 vColor;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  void main() {
+    vec3 viewDir = normalize(vViewPos);
+    float rim = max(dot(normalize(vNormalView), viewDir), 0.0);
+    float glow = pow(rim, 3.2) * 0.62;
+    gl_FragColor = vec4(vColor * glow, glow);
+  }
+`;
+
+function createCometStreakMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: COMET_VERTEX_SHADER,
+    fragmentShader: COMET_FRAGMENT_SHADER,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+}
+
+function createPacketHaloMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: COMET_VERTEX_SHADER,
+    fragmentShader: HALO_FRAGMENT_SHADER,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+}
 
 export function latLonToVector3(lat: number, lon: number, radius: number, out = new THREE.Vector3()): THREE.Vector3 {
   const phi = (lon + 180) * (Math.PI / 180);
@@ -155,6 +254,32 @@ interface ProjectedScreenPoint {
   visible: boolean;
 }
 
+export interface InspectedArcTarget {
+  id: string;
+  ip: string;
+  lat: number;
+  lon: number;
+  city: string;
+  country: string;
+  direction: TrafficDirection;
+  bytes: number;
+  threatLevel: ThreatLevel;
+}
+
+interface PinnedArcRecord {
+  target: InspectedArcTarget;
+  color: THREE.Color;
+  curve: THREE.CatmullRomCurve3;
+  tube: THREE.Mesh<THREE.TubeGeometry, THREE.ShaderMaterial>;
+  haloTube: THREE.Mesh<THREE.TubeGeometry, THREE.ShaderMaterial>;
+  pinMesh: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  coreMesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  rings: Array<{ mesh: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; phase: number }>;
+  originPos: THREE.Vector3;
+  originDir: THREE.Vector3;
+  isThreat: boolean;
+}
+
 export type DirectionFilter = 'all' | 'inbound' | 'outbound';
 
 export class GlobeEngine {
@@ -166,16 +291,19 @@ export class GlobeEngine {
 
   private readonly liveGroup = new THREE.Group();
   private readonly history24hGroup = new THREE.Group();
+  private readonly pinnedGroup = new THREE.Group();
   private readonly serverGroup = new THREE.Group();
 
-  // 3 个 GPU InstancedMesh 批渲染全部源点、波纹环与头部光球（将 600+ Draw Call 压缩为 3 个 Draw Call）
+  // GPU InstancedMesh 批渲染全部源点、波纹环、柔光彗尾光梭与羽化微光晕（压缩 600+ Draw Call 至 4 个）
   private readonly dotInstanced: THREE.InstancedMesh;
   private readonly ringInstanced: THREE.InstancedMesh;
   private readonly pulseInstanced: THREE.InstancedMesh;
+  private readonly pulseGlowInstanced: THREE.InstancedMesh;
 
   private readonly liveArcs: LiveArcRecord[] = [];
   private readonly historyArcs: History24hArcRecord[] = [];
   private readonly pendingEvents: TrafficEvent[] = [];
+  private pinnedArc: PinnedArcRecord | null = null;
 
   private readonly arcRadiusScaleUniform = { value: 1.0 };
 
@@ -185,8 +313,10 @@ export class GlobeEngine {
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpTipPos = new THREE.Vector3();
   private readonly tmpPulsePos = new THREE.Vector3();
+  private readonly tmpTangent = new THREE.Vector3();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpPulseQuat = new THREE.Quaternion();
   private readonly tmpIdentityQuat = new THREE.Quaternion();
   private readonly tmpColor = new THREE.Color();
   private readonly tmpProj: ProjectedScreenPoint = { x: 0, y: 0, visible: false };
@@ -320,19 +450,22 @@ export class GlobeEngine {
     this.ringInstanced.count = 0;
 
     this.pulseInstanced = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.011, 8, 8),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.96,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
+      createCometStreakGeometry(),
+      createCometStreakMaterial(),
       MAX_PULSE_INSTANCES,
     );
     this.pulseInstanced.frustumCulled = false;
     this.pulseInstanced.setColorAt(0, white);
     this.pulseInstanced.count = 0;
+
+    this.pulseGlowInstanced = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.0086, 12, 10),
+      createPacketHaloMaterial(),
+      MAX_PULSE_INSTANCES,
+    );
+    this.pulseGlowInstanced.frustumCulled = false;
+    this.pulseGlowInstanced.setColorAt(0, white);
+    this.pulseGlowInstanced.count = 0;
 
     this.setupLights();
     this.setupStars();
@@ -341,9 +474,11 @@ export class GlobeEngine {
     this.scene.add(this.serverGroup);
     this.scene.add(this.history24hGroup);
     this.scene.add(this.liveGroup);
+    this.scene.add(this.pinnedGroup);
     this.scene.add(this.dotInstanced);
     this.scene.add(this.ringInstanced);
     this.scene.add(this.pulseInstanced);
+    this.scene.add(this.pulseGlowInstanced);
     this.history24hGroup.visible = this.show24h;
 
     this.rebuildServerMarker();
@@ -448,6 +583,10 @@ export class GlobeEngine {
   public updateServerNode(node: ServerNode): void {
     this.serverNode = node;
     this.rebuildServerMarker();
+    if (this.pinnedArc) {
+      const curTarget = this.pinnedArc.target;
+      this.inspectArc(curTarget, false);
+    }
   }
 
   private rebuildServerMarker(): void {
@@ -606,6 +745,154 @@ export class GlobeEngine {
 
   public focusServer(): void {
     this.focusLatLon(this.serverNode.lat, this.serverNode.lon, 2.75);
+  }
+
+  /** 将镜头平滑居中到源 IP 与服务器弧线中点，确保整条高亮弧线完整落在视野中央 */
+  public focusArcMidpoint(lat: number, lon: number): void {
+    const startDir = latLonToVector3(lat, lon, 1.0).normalize();
+    const endDir = latLonToVector3(this.serverNode.lat, this.serverNode.lon, 1.0).normalize();
+    const dot = THREE.MathUtils.clamp(startDir.dot(endDir), -1, 1);
+    const angle = Math.acos(dot);
+    const midDir = startDir.clone().add(endDir);
+    if (midDir.lengthSq() < 0.0004) {
+      midDir.copy(startDir);
+    } else {
+      midDir.normalize();
+    }
+    const dist = THREE.MathUtils.clamp(1.88 + angle * 0.78, 1.98, 3.35);
+    this.focusAnim = {
+      startPos: this.camera.position.clone(),
+      endPos: midDir.multiplyScalar(dist),
+      startTime: performance.now(),
+      duration: 780,
+    };
+  }
+
+  /** 单独高亮聚焦某条威胁/高流量/事件记录的专属 3D 弧线，其余背景弧线柔和压暗 */
+  public inspectArc(target: InspectedArcTarget, animateCamera = true): void {
+    this.clearInspection();
+
+    const style = resolveArcVisualStyle({
+      id: target.id,
+      ts: Date.now(),
+      ip: target.ip,
+      lat: target.lat,
+      lon: target.lon,
+      city: target.city,
+      country: target.country,
+      bytes: target.bytes,
+      direction: target.direction,
+      method: 'GET',
+      path: '/',
+      status: 200,
+      ua: '',
+      threatLevel: target.threatLevel,
+    });
+
+    const isOutbound = style.direction === 'outbound';
+    const curve = isOutbound
+      ? buildArcCurve(this.serverNode.lat, this.serverNode.lon, target.lat, target.lon, 0.042)
+      : buildArcCurve(target.lat, target.lon, this.serverNode.lat, this.serverNode.lon, 0.02);
+
+    const coreRadius = Math.max(0.0044, style.arcRadius * 1.16);
+    const tubeGeo = new THREE.TubeGeometry(curve, 36, coreRadius, 6, false);
+    const tubeMat = createArcTubeMaterial(style.colorInt, coreRadius, 0.98, this.arcRadiusScaleUniform);
+    const tube = new THREE.Mesh(tubeGeo, tubeMat);
+    this.pinnedGroup.add(tube);
+
+    const haloRadius = coreRadius * 2.25;
+    const haloGeo = new THREE.TubeGeometry(curve, 36, haloRadius, 6, false);
+    const haloMat = createArcTubeMaterial(style.colorInt, haloRadius, 0.22, this.arcRadiusScaleUniform);
+    haloMat.blending = THREE.AdditiveBlending;
+    const haloTube = new THREE.Mesh(haloGeo, haloMat);
+    this.pinnedGroup.add(haloTube);
+
+    const originPos = latLonToVector3(target.lat, target.lon, EARTH_RADIUS + 0.004);
+    const originDir = originPos.clone().normalize();
+    const originQuat = createOrientQuaternion(originPos);
+
+    const pinH = 0.068;
+    const pinGeo = new THREE.CylinderGeometry(0.0012, 0.0032, pinH, 8);
+    pinGeo.translate(0, pinH * 0.5, 0);
+    const pinMat = new THREE.MeshBasicMaterial({
+      color: style.colorInt,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const pinMesh = new THREE.Mesh(pinGeo, pinMat);
+    pinMesh.position.copy(originPos);
+    pinMesh.quaternion.setFromUnitVectors(AXIS_Y, originDir);
+    this.pinnedGroup.add(pinMesh);
+
+    const coreMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.011, 12, 10),
+      new THREE.MeshBasicMaterial({ color: style.pulseColorInt }),
+    );
+    coreMesh.position.copy(originPos).addScaledVector(originDir, 0.003);
+    this.pinnedGroup.add(coreMesh);
+
+    const rings: PinnedArcRecord['rings'] = [];
+    for (let i = 0; i < 2; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: style.colorInt,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const rMesh = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.019, 24), rMat);
+      rMesh.position.copy(originPos).addScaledVector(originDir, 0.004);
+      rMesh.quaternion.copy(originQuat);
+      this.pinnedGroup.add(rMesh);
+      rings.push({ mesh: rMesh, phase: i * 0.5 });
+    }
+
+    this.pinnedArc = {
+      target,
+      color: new THREE.Color(style.colorInt),
+      curve,
+      tube,
+      haloTube,
+      pinMesh,
+      coreMesh,
+      rings,
+      originPos,
+      originDir,
+      isThreat: style.tierKey === 'threat',
+    };
+
+    if (animateCamera) {
+      this.focusArcMidpoint(target.lat, target.lon);
+    }
+  }
+
+  public clearInspection(): void {
+    if (!this.pinnedArc) return;
+    const p = this.pinnedArc;
+    this.pinnedGroup.remove(p.tube, p.haloTube, p.pinMesh, p.coreMesh);
+    p.tube.geometry.dispose();
+    p.tube.material.dispose();
+    p.haloTube.geometry.dispose();
+    p.haloTube.material.dispose();
+    p.pinMesh.geometry.dispose();
+    p.pinMesh.material.dispose();
+    p.coreMesh.geometry.dispose();
+    p.coreMesh.material.dispose();
+    for (const r of p.rings) {
+      this.pinnedGroup.remove(r.mesh);
+      r.mesh.geometry.dispose();
+      r.mesh.material.dispose();
+    }
+    this.pinnedArc = null;
+  }
+
+  public focusInspectedArc(): void {
+    if (this.pinnedArc) {
+      this.focusArcMidpoint(this.pinnedArc.target.lat, this.pinnedArc.target.lon);
+    }
   }
 
   public getLiveArcCount(): number {
@@ -792,7 +1079,7 @@ export class GlobeEngine {
       if (t >= 1) this.focusAnim = null;
     }
 
-    this.controls.autoRotate = this.autoRotate && !this.userInteracting && !this.focusAnim;
+    this.controls.autoRotate = this.autoRotate && !this.userInteracting && !this.focusAnim && !this.pinnedArc;
     this.controls.update();
 
     const camLen = this.camera.position.length();
@@ -802,6 +1089,7 @@ export class GlobeEngine {
     const arcScale = THREE.MathUtils.clamp(Math.pow(surfDist / 2.0, 0.95), 0.13, 1.35);
     const markerScale = THREE.MathUtils.clamp(Math.pow(surfDist / 2.0, 0.88), 0.15, 1.28);
     const beamScale = THREE.MathUtils.clamp(Math.pow(surfDist / 2.0, 0.75), 0.24, 1.2);
+    const packetBaseScale = THREE.MathUtils.clamp(Math.pow(surfDist / 2.0, 0.82), 0.22, 1.22);
     this.arcRadiusScaleUniform.value = arcScale;
 
     if (this.serverCoreMesh) {
@@ -835,10 +1123,48 @@ export class GlobeEngine {
       }
     }
 
-    // 批量更新 3 个 InstancedMesh（源点、波纹环、头部流光脉冲）
+    // 批量更新 InstancedMesh（源点、波纹环、贴合切线的柔光彗尾光梭与羽化光晕）
     let dotIdx = 0;
     let ringIdx = 0;
     let pulseIdx = 0;
+
+    const hasPinned = this.pinnedArc !== null;
+    const bgTubeDim = hasPinned ? 0.24 : 1.0;
+    const bgElemDim = hasPinned ? 0.3 : 1.0;
+
+    // 优先渲染当前选中高亮弧线的双流光彗尾与端点信标
+    if (this.pinnedArc) {
+      const pin = this.pinnedArc;
+      pin.coreMesh.scale.setScalar(markerScale * 0.88);
+      pin.pinMesh.scale.setScalar(beamScale);
+      for (let i = 0; i < pin.rings.length; i++) {
+        const r = pin.rings[i];
+        const ph = (sec * (pin.isThreat ? 0.95 : 0.68) + r.phase) % 1;
+        r.mesh.scale.setScalar((1 + ph * 3.2) * markerScale * 0.88);
+        r.mesh.material.opacity = (1 - ph) * 0.82;
+      }
+      const speed = pin.isThreat ? 0.56 : 0.42;
+      for (let k = 0; k < 2 && pulseIdx < MAX_PULSE_INSTANCES; k++) {
+        const pt = (sec * speed + k * 0.5) % 1;
+        const env = smoothstep01(0.0, 0.09, pt) * smoothstep01(1.0, 0.88, pt);
+        pin.curve.getPoint(pt, this.tmpPulsePos);
+        pin.curve.getTangent(pt, this.tmpTangent);
+        this.tmpPulseQuat.setFromUnitVectors(AXIS_Y, this.tmpTangent);
+
+        const s = packetBaseScale * 1.18 * (0.7 + 0.3 * env);
+        this.tmpScale.set(s, s * 1.12, s);
+        this.tmpMat4.compose(this.tmpPulsePos, this.tmpPulseQuat, this.tmpScale);
+        this.pulseInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+        this.tmpColor.copy(pin.color).multiplyScalar(0.96 * env);
+        this.pulseInstanced.setColorAt(pulseIdx, this.tmpColor);
+
+        this.tmpScale.setScalar(packetBaseScale * 1.12 * env);
+        this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+        this.pulseGlowInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+        this.pulseGlowInstanced.setColorAt(pulseIdx, this.tmpColor);
+        pulseIdx++;
+      }
+    }
 
     for (let i = this.liveArcs.length - 1; i >= 0; i--) {
       const item = this.liveArcs[i];
@@ -860,20 +1186,29 @@ export class GlobeEngine {
           item.tube.geometry.setDrawRange(0, Math.floor(item.totalIndices * growT));
         }
       }
-      item.tube.material.uniforms.uOpacity.value = opacity * 0.9;
+      item.tube.material.uniforms.uOpacity.value = opacity * 0.9 * bgTubeDim;
 
       if (!item.tube.visible) continue;
 
-      // 1. 头部流光脉冲（inbound: IP->Server, outbound: Server->IP）
+      // 1. 贴合弧线切线的柔光彗尾光梭 + 羽化微光核（inbound: IP->Server, outbound: Server->IP）
       if ((ageSec < 26 || item.event.persistent) && pulseIdx < MAX_PULSE_INSTANCES) {
-        const pulseT = ageSec < 0.65 ? Math.max(0.02, ageSec / 0.65) : (ageSec * 0.54) % 1;
+        const pulseT = ageSec < 0.65 ? Math.max(0.02, ageSec / 0.65) : (ageSec * 0.46) % 1;
+        const env = ageSec < 0.65 ? smoothstep01(0.0, 0.14, pulseT) : smoothstep01(0.0, 0.1, pulseT) * smoothstep01(1.0, 0.88, pulseT);
         item.curve.getPoint(pulseT, this.tmpPulsePos);
-        const pScale = (item.isThreat ? 1.08 : 0.84) * markerScale;
-        this.tmpScale.setScalar(pScale);
-        this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+        item.curve.getTangent(pulseT, this.tmpTangent);
+        this.tmpPulseQuat.setFromUnitVectors(AXIS_Y, this.tmpTangent);
+
+        const pScale = (item.isThreat ? 1.04 : 0.86) * packetBaseScale * (0.68 + 0.32 * env);
+        this.tmpScale.set(pScale, pScale * (item.isThreat ? 1.08 : 0.94), pScale);
+        this.tmpMat4.compose(this.tmpPulsePos, this.tmpPulseQuat, this.tmpScale);
         this.pulseInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
-        this.tmpColor.copy(item.pulseColor).multiplyScalar(opacity);
+        this.tmpColor.copy(item.color).multiplyScalar(opacity * env * bgElemDim);
         this.pulseInstanced.setColorAt(pulseIdx, this.tmpColor);
+
+        this.tmpScale.setScalar((item.isThreat ? 0.96 : 0.78) * packetBaseScale * env);
+        this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+        this.pulseGlowInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+        this.pulseGlowInstanced.setColorAt(pulseIdx, this.tmpColor);
         pulseIdx++;
       }
 
@@ -883,7 +1218,7 @@ export class GlobeEngine {
         this.tmpScale.setScalar(dScale);
         this.tmpMat4.compose(item.originPos, this.tmpIdentityQuat, this.tmpScale);
         this.dotInstanced.setMatrixAt(dotIdx, this.tmpMat4);
-        this.tmpColor.copy(item.color).multiplyScalar(0.35 + 0.65 * opacity);
+        this.tmpColor.copy(item.color).multiplyScalar((0.35 + 0.65 * opacity) * bgElemDim);
         this.dotInstanced.setColorAt(dotIdx, this.tmpColor);
         dotIdx++;
       }
@@ -895,7 +1230,7 @@ export class GlobeEngine {
         this.tmpScale.setScalar(rScale);
         this.tmpMat4.compose(item.originPos, item.originQuat, this.tmpScale);
         this.ringInstanced.setMatrixAt(ringIdx, this.tmpMat4);
-        this.tmpColor.copy(item.color).multiplyScalar(opacity * (1 - ringPhase) * 0.82);
+        this.tmpColor.copy(item.color).multiplyScalar(opacity * (1 - ringPhase) * 0.82 * bgElemDim);
         this.ringInstanced.setColorAt(ringIdx, this.tmpColor);
         ringIdx++;
       }
@@ -905,21 +1240,31 @@ export class GlobeEngine {
     if (this.show24h) {
       for (let i = 0; i < this.historyArcs.length; i++) {
         const item = this.historyArcs[i];
+        item.tube.material.uniforms.uOpacity.value = 0.28 * bgTubeDim;
         if (pulseIdx < MAX_PULSE_INSTANCES) {
           const t = (sec * 0.16 + item.phaseOffset) % 1;
+          const env = smoothstep01(0.0, 0.1, t) * smoothstep01(1.0, 0.88, t);
           item.curve.getPoint(t, this.tmpPulsePos);
-          this.tmpScale.setScalar(markerScale * 0.58);
-          this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+          item.curve.getTangent(t, this.tmpTangent);
+          this.tmpPulseQuat.setFromUnitVectors(AXIS_Y, this.tmpTangent);
+          const hs = packetBaseScale * 0.62 * (0.7 + 0.3 * env);
+          this.tmpScale.set(hs, hs * 0.85, hs);
+          this.tmpMat4.compose(this.tmpPulsePos, this.tmpPulseQuat, this.tmpScale);
           this.pulseInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
-          this.tmpColor.copy(item.color).multiplyScalar(0.68);
+          this.tmpColor.copy(item.color).multiplyScalar(0.58 * env * bgElemDim);
           this.pulseInstanced.setColorAt(pulseIdx, this.tmpColor);
+
+          this.tmpScale.setScalar(packetBaseScale * 0.54 * env);
+          this.tmpMat4.compose(this.tmpPulsePos, this.tmpIdentityQuat, this.tmpScale);
+          this.pulseGlowInstanced.setMatrixAt(pulseIdx, this.tmpMat4);
+          this.pulseGlowInstanced.setColorAt(pulseIdx, this.tmpColor);
           pulseIdx++;
         }
         if (dotIdx < MAX_DOT_INSTANCES) {
           this.tmpScale.setScalar(markerScale * 0.62);
           this.tmpMat4.compose(item.originPos, this.tmpIdentityQuat, this.tmpScale);
           this.dotInstanced.setMatrixAt(dotIdx, this.tmpMat4);
-          this.tmpColor.copy(item.color).multiplyScalar(0.7);
+          this.tmpColor.copy(item.color).multiplyScalar(0.7 * bgElemDim);
           this.dotInstanced.setColorAt(dotIdx, this.tmpColor);
           dotIdx++;
         }
@@ -938,12 +1283,17 @@ export class GlobeEngine {
     this.pulseInstanced.instanceMatrix.needsUpdate = true;
     if (this.pulseInstanced.instanceColor) this.pulseInstanced.instanceColor.needsUpdate = true;
 
+    this.pulseGlowInstanced.count = pulseIdx;
+    this.pulseGlowInstanced.instanceMatrix.needsUpdate = true;
+    if (this.pulseGlowInstanced.instanceColor) this.pulseGlowInstanced.instanceColor.needsUpdate = true;
+
     this.updateHover(nowMs);
     this.renderer.render(this.scene, this.camera);
   };
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
+    this.clearInspection();
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
@@ -953,6 +1303,8 @@ export class GlobeEngine {
     (this.ringInstanced.material as THREE.Material).dispose();
     this.pulseInstanced.geometry.dispose();
     (this.pulseInstanced.material as THREE.Material).dispose();
+    this.pulseGlowInstanced.geometry.dispose();
+    (this.pulseGlowInstanced.material as THREE.Material).dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }
